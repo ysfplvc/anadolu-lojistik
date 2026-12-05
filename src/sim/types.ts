@@ -1,0 +1,292 @@
+export type SpeedMultiplier = 0 | 1 | 2 | 4 | 8 | 16;
+export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
+export type TrailerType = 'curtainsider' | 'reefer' | 'tipper' | 'tanker' | 'lowbed';
+export type CareerStage = 'freelancer' | 'owner_operator' | 'regional' | 'national';
+export type GarageLevel = 1 | 2 | 3;
+export type LoanPackageId = 'small_business' | 'fleet_expansion' | 'logistics_investment';
+export type AlertSeverity = 'critical' | 'warning' | 'info';
+export type DriverCert = 'reefer' | 'adr' | 'heavy' | 'eco';
+export type FuelTrend = 'rising' | 'stable' | 'falling';
+export type RoadEventStatus = 'warning' | 'slow' | 'closed';
+export type ManagerMode = 'contracts_first' | 'autonomous' | 'paused';
+
+export interface CalendarState {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  totalHours: number;
+  season: Season;
+}
+
+export interface SpotJob {
+  id: string;
+  originCityId: string;
+  destCityId: string;
+  cargoName: string;
+  trailerType: TrailerType;
+  distanceKm: number;
+  grossReward: number;
+  tractorOnlyReward: number;
+  freelancerReward: number;
+  expiresAtHour: number;
+}
+
+export interface ContractOffer {
+  id: string;
+  clientName: string;
+  originCityId: string;
+  destCityId: string;
+  cargoName: string;
+  trailerType: TrailerType;
+  distanceKm: number;
+  requiredTrips: number;
+  rewardPerTrip: number;
+  completionBonus: number;
+  penaltyFee: number;
+  durationDays: number;
+  minReputation: number;
+  expiresAtHour: number;
+}
+
+export interface ActiveContract {
+  id: string;
+  clientName: string;
+  originCityId: string;
+  destCityId: string;
+  cargoName: string;
+  trailerType: TrailerType;
+  distanceKm: number;
+  requiredTrips: number;
+  completedTrips: number;
+  inTransitTrips: number;
+  rewardPerTrip: number;
+  completionBonus: number;
+  penaltyFee: number;
+  deadlineTotalHours: number;
+}
+
+export interface RoadEvent {
+  id: string;
+  roadId: string;
+  passName: string;
+  status: RoadEventStatus;
+  speedFactor: number; // warning: 1.0, slow: 0.5, closed: 0
+  startsAtHour: number;
+  expiresAtHour: number;
+}
+
+export interface ActiveTrip {
+  id: string;
+  kind: 'freelance' | 'tractor_only' | 'company_cargo' | 'deadhead' | 'driver_transfer';
+  originCityId: string;
+  destCityId: string;
+  pathCityIds: string[];
+  totalDistanceKm: number;
+  traveledKm: number;
+  avgSpeedKmh: number;
+  truckId: string | null;
+  trailerId: string | null;
+  trailerType: TrailerType | null;
+  driverId: string;
+  contractId: string | null;
+  tenderId: string | null;
+  reward: number;
+  fuelCostPerKm: number;
+  maintenanceCostPerKm: number;
+  cargoName: string;
+}
+
+export interface Truck {
+  id: string;
+  modelId: string;
+  cityId: string;
+  homeBranchCityId: string;
+  trailerId: string | null;
+  driverId: string | null;
+  activeTripId: string | null;
+  km: number;
+  condition: number;
+}
+
+export interface Trailer {
+  id: string;
+  type: TrailerType;
+  cityId: string;
+  attachedTruckId: string | null;
+}
+
+export interface Driver {
+  id: string;
+  name: string;
+  cityId: string;
+  assignedTruckId: string | null;
+  activeTripId: string | null;
+  monthlySalary: number;
+  level: number;
+  completedJobs: number;
+  isPlayer: boolean;
+  driveHoursSinceRest: number; // 0 - 9 saat
+  restHoursRemaining: number;  // >0 ise zorunlu dinlenmede
+  certifications: DriverCert[];
+}
+
+export interface Branch {
+  cityId: string;
+  isHq: boolean;
+  garageLevel: GarageLevel;
+  managerId: string | null;
+  managerName: string | null;
+  managerMode: ManagerMode;
+}
+
+export interface RivalCompany {
+  id: string;
+  name: string;
+  region: string;
+  score: number;
+  monthlyRevenue: number;
+  truckCount: number;
+}
+
+export interface MarketShareEntry {
+  id: string;
+  name: string;
+  region: string;
+  isPlayer: boolean;
+  score: number;
+  sharePct: number;
+  truckCount: number;
+}
+
+export interface ActiveTender {
+  id: string;
+  templateId: string;
+  title: string;
+  clientName: string;
+  originCityId: string;
+  destCityId: string;
+  cargoName: string;
+  trailerType: TrailerType;
+  distanceKm: number;
+  requiredTrips: number;
+  completedTrips: number;
+  inTransitTrips: number;
+  rewardPerTrip: number;
+  completionBonus: number;
+  penaltyFee: number;
+  marketShareBoost: number;
+  deadlineTotalHours: number;
+}
+
+export interface Loan {
+  id: string;
+  packageId: LoanPackageId;
+  principal: number;
+  remainingBalance: number;
+  monthlyPayment: number;
+  remainingMonths: number;
+  missedPayments: number;
+}
+
+export interface MonthlySnapshot {
+  year: number;
+  month: number;
+  money: number;
+  revenue: number;
+  expenses: number;
+  netCashFlow: number;
+  completedJobs: number;
+  truckCount: number;
+  creditScore: number;
+}
+
+export interface GameNotification {
+  id: string;
+  severity: AlertSeverity;
+  title: string;
+  message: string;
+  gameDate: string;
+  totalHours: number;
+}
+
+export interface LiveAlert {
+  id: string;
+  severity: 'critical' | 'warning';
+  title: string;
+  message: string;
+  targetTab: 'jobs' | 'fleet' | 'branches' | 'finance' | 'alerts';
+}
+
+export interface FinancialForecast {
+  nextMonthSalaries: number;
+  nextMonthBranchUpkeep: number;
+  nextMonthLoanPayments: number;
+  nextMonthTotalFixed: number;
+  avgMonthlyRevenue: number;
+  avgMonthlyExpenses: number;
+  avgMonthlyNet: number;
+  cashRunwayMonths: number | null;
+  fleetUtilizationPct: number;
+  deadheadRatioPct: number;
+  idleTrucksOutsideGarage: number;
+}
+
+export interface EconomyStats {
+  totalRevenue: number;
+  totalFuelCost: number;
+  totalSalaryCost: number;
+  totalUpkeepCost: number;
+  totalLoanInterestPaid: number;
+  totalDeadheadKm: number;
+  totalCargoKm: number;
+  completedJobs: number;
+  completedContracts: number;
+  completedTenders: number;
+}
+
+export interface GameState {
+  saveVersion: number;
+  seed: number;
+  rngState: number;
+  nextEntitySeq: number;
+  speed: SpeedMultiplier;
+  calendar: CalendarState;
+  careerStage: CareerStage;
+  companyName: string | null;
+  hqCityId: string | null;
+  money: number;
+  reputation: number;
+  creditScore: number;
+  fuelPricePerLiter: number;
+  fuelTrend: FuelTrend;
+  currentMonthRevenue: number;
+  currentMonthExpenses: number;
+  history: MonthlySnapshot[];
+  notifications: GameNotification[];
+  autoPauseOnCritical: boolean;
+  lastCriticalAlertIds: string[];
+  roadEvents: Record<string, RoadEvent>;
+  contractOffers: Record<string, ContractOffer>;
+  activeContracts: Record<string, ActiveContract>;
+  activeTenders: Record<string, ActiveTender>;
+  completedTenderTemplateIds: string[];
+  rivals: RivalCompany[];
+  playerMarketScore: number;
+  unlockedAchievements: string[];
+  onboardingDismissed: boolean;
+  branches: Record<string, Branch>;
+  trucks: Record<string, Truck>;
+  trailers: Record<string, Trailer>;
+  drivers: Record<string, Driver>;
+  loans: Record<string, Loan>;
+  marketJobs: Record<string, SpotJob>;
+  activeTrips: Record<string, ActiveTrip>;
+  stats: EconomyStats;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  error?: string;
+  createdId?: string;
+}

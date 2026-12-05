@@ -1,0 +1,674 @@
+import { INITIAL_RIVALS } from '../data/competition';
+import { ECONOMY, GARAGE_LEVELS, TRAILER_REQUIRED_CERT } from '../data/economy';
+import { findRoadBetween, ROADS } from '../data/roads';
+import { dispatchCargoJob, dispatchContractTrip, dispatchDeadhead, dispatchTenderTrip, dispatchTractorOnlyJob } from './actions';
+import { evaluateAchievements } from './achievements';
+import { computeLiveAlerts, pushNotification } from './analytics';
+import { findRoute } from './routing';
+import { refreshMarket } from './market';
+import { nextRandom, pickOne } from './rng';
+import type { ActiveTrip, GameState, Season } from './types';
+
+export function monthToSeason(month: number): Season {
+  if (month >= 3 && month <= 5) return 'spring';
+  if (month >= 6 && month <= 8) return 'summer';
+  if (month >= 9 && month <= 11) return 'autumn';
+  return 'winter';
+}
+
+export function createInitialState(seed = 2026): GameState {
+  const state: GameState = {
+    saveVersion: 7,
+    seed,
+    rngState: seed,
+    nextEntitySeq: 0,
+    speed: 1,
+    calendar: {
+      year: 2026,
+      month: 3,
+      day: 1,
+      hour: 8,
+      totalHours: 0,
+      season: 'spring',
+    },
+    careerStage: 'freelancer',
+    companyName: null,
+    hqCityId: null,
+    money: ECONOMY.startingMoney,
+    reputation: 0,
+    creditScore: ECONOMY.startingCreditScore,
+    fuelPricePerLiter: ECONOMY.baseFuelPricePerLiter,
+    fuelTrend: 'stable',
+    currentMonthRevenue: 0,
+    currentMonthExpenses: 0,
+    history: [],
+    notifications: [],
+    autoPauseOnCritical: true,
+    lastCriticalAlertIds: [],
+    roadEvents: {},
+    contractOffers: {},
+    activeContracts: {},
+    activeTenders: {},
+    completedTenderTemplateIds: [],
+    rivals: INITIAL_RIVALS.map((r) => ({ ...r })),
+    playerMarketScore: 10,
+    unlockedAchievements: [],
+    onboardingDismissed: false,
+    branches: {},
+    trucks: {},
+    trailers: {},
+    drivers: {
+      player: {
+        id: 'player',
+        name: 'Kurucu Şoför',
+        cityId: ECONOMY.startingCityId,
+        assignedTruckId: null,
+        activeTripId: null,
+        monthlySalary: 0,
+        level: 1,
+        completedJobs: 0,
+        isPlayer: true,
+        driveHoursSinceRest: 0,
+        restHoursRemaining: 0,
+        certifications: ['reefer'],
+      },
+    },
+    loans: {},
+    marketJobs: {},
+    activeTrips: {},
+    stats: {
+      totalRevenue: 0,
+      totalFuelCost: 0,
+      totalSalaryCost: 0,
+      totalUpkeepCost: 0,
+      totalLoanInterestPaid: 0,
+      totalDeadheadKm: 0,
+      totalCargoKm: 0,
+      completedJobs: 0,
+      completedContracts: 0,
+      completedTenders: 0,
+    },
+  };
+
+  refreshMarket(state);
+  pushNotification(
+    state,
+    'info',
+    'Kariyer Başladı',
+    'Amasya’da serbest şoför olarak yola çıktın. İlk çekicin için birikim yapmaya başla!'
+  );
+  return state;
+}
+
+/**
+ * M5: Haftalık akaryakıt fiyat dalgalanması ve trend belirleme.
+ */
+function updateFuelMarket(state: GameState): void {
+  const roll = nextRandom(state);
+  if (roll < 0.25) state.fuelTrend = 'rising';
+  else if (roll > 0.75) state.fuelTrend = 'falling';
+  else state.fuelTrend = 'stable';
+
+  let delta = (nextRandom(state) - 0.5) * 2.2;
+  if (state.fuelTrend === 'rising') delta += 1.4;
+  if (state.fuelTrend === 'falling') delta -= 1.4;
+
+  // Ortalama etrafına hafif geri çekilme (mean reversion)
+  delta += (ECONOMY.baseFuelPricePerLiter - state.fuelPricePerLiter) * 0.12;
+
+  const nextPrice = Math.max(
+    ECONOMY.minFuelPricePerLiter,
+    Math.min(ECONOMY.maxFuelPricePerLiter, state.fuelPricePerLiter + delta)
+  );
+  state.fuelPricePerLiter = Number(nextPrice.toFixed(1));
+}
+
+/**
+ * M5: Kış geçitleri (Bolu, Zigana, Pozantı, Sertavul) için ön uyarılı hava olayları.
+ */
+function updateRoadEvents(state: GameState): void {
+  const now = state.calendar.totalHours;
+
+  // Mevcut olayların aşamasını ilerlet veya süresi dolanı kaldır
+  for (const [id, ev] of Object.entries(state.roadEvents)) {
+    if (now >= ev.expiresAtHour) {
+      delete state.roadEvents[id];
+      continue;
+    }
+    if (ev.status === 'warning' && now >= ev.startsAtHour) {
+      const severe = nextRandom(state) < 0.42;
+      ev.status = severe ? 'closed' : 'slow';
+      ev.speedFactor = severe ? 0 : 0.5;
+      pushNotification(
+        state,
+        'warning',
+        severe ? `${ev.passName} Kapandı!` : `${ev.passName} Kar/Tipi`,
+        severe
+          ? `${ev.passName} yoğun tipi nedeniyle trafiğe kapandı. Yeni seferler alternatif rotaya yönlendirilecek.`
+          : `${ev.passName} geçişinde kar yağışı nedeniyle hız %50 düştü.`
+      );
+    }
+  }
+
+  // Kışın yüksek, sonbahar/ilkbahar geçişinde düşük olasılıkla yeni geçit uyarısı üret
+  const passRoads = ROADS.filter((r) => Boolean(r.passName));
+  const chance =
+    state.calendar.season === 'winter'
+      ? 0.28
+      : state.calendar.season === 'autumn'
+        ? 0.06
+        : 0.02;
+
+  if (Object.keys(state.roadEvents).length < 2 && nextRandom(state) < chance) {
+    const road = pickOne(state, passRoads);
+    const alreadyActive = Object.values(state.roadEvents).some((e) => e.roadId === road.id);
+    if (!alreadyActive && road.passName) {
+      state.nextEntitySeq += 1;
+      const id = `rev_${state.nextEntitySeq}`;
+      state.roadEvents[id] = {
+        id,
+        roadId: road.id,
+        passName: road.passName,
+        status: 'warning',
+        speedFactor: 1.0,
+        startsAtHour: now + 24,
+        expiresAtHour: now + 24 + 48,
+      };
+      pushNotification(
+        state,
+        'info',
+        `Hava Uyarısı: ${road.passName}`,
+        `Meteoroloji 24 saat içinde ${road.passName} geçidinde yoğun kar bekliyor.`
+      );
+    }
+  }
+}
+
+function getCurrentRoadSpeedFactor(state: GameState, trip: ActiveTrip): number {
+  const path = trip.pathCityIds;
+  let rem = trip.traveledKm;
+  for (let i = 0; i < path.length - 1; i++) {
+    const road = findRoadBetween(path[i], path[i + 1]);
+    const segKm = road?.distanceKm ?? 150;
+    if (rem <= segKm || i === path.length - 2) {
+      if (!road) return 1.0;
+      const ev = Object.values(state.roadEvents).find((e) => e.roadId === road.id);
+      if (!ev || ev.status === 'warning') return 1.0;
+      // Geçit sonradan kapandıysa tır kar küreme eskortuyla çok yavaş ilerler (%18)
+      return ev.status === 'closed' ? 0.18 : ev.speedFactor;
+    }
+    rem -= segKm;
+  }
+  return 1.0;
+}
+
+function checkContracts(state: GameState): void {
+  const now = state.calendar.totalHours;
+  for (const [id, cnt] of Object.entries(state.activeContracts)) {
+    if (cnt.completedTrips >= cnt.requiredTrips) {
+      state.money += cnt.completionBonus;
+      state.stats.totalRevenue += cnt.completionBonus;
+      state.currentMonthRevenue += cnt.completionBonus;
+      state.stats.completedContracts += 1;
+      state.reputation += 8;
+      delete state.activeContracts[id];
+      pushNotification(
+        state,
+        'info',
+        'Kontrat Tamamlandı!',
+        `${cnt.clientName} kontratı bitti. +${cnt.completionBonus.toLocaleString('tr-TR')} ₺ prim ve +8 itibar kazandın.`
+      );
+    } else if (now >= cnt.deadlineTotalHours) {
+      state.money -= cnt.penaltyFee;
+      state.stats.totalUpkeepCost += cnt.penaltyFee;
+      state.currentMonthExpenses += cnt.penaltyFee;
+      state.reputation = Math.max(0, state.reputation - 5);
+      delete state.activeContracts[id];
+      pushNotification(
+        state,
+        'critical',
+        'Kontrat İhlali Cezası!',
+        `${cnt.clientName} kontratı zamanında tamamlanamadı (${cnt.completedTrips}/${cnt.requiredTrips}). ${cnt.penaltyFee.toLocaleString('tr-TR')} ₺ ceza kesildi.`
+      );
+    }
+  }
+}
+
+
+function checkTenders(state: GameState): void {
+  const now = state.calendar.totalHours;
+  for (const [id, tnd] of Object.entries(state.activeTenders)) {
+    if (tnd.completedTrips >= tnd.requiredTrips) {
+      state.money += tnd.completionBonus;
+      state.stats.totalRevenue += tnd.completionBonus;
+      state.currentMonthRevenue += tnd.completionBonus;
+      state.stats.completedTenders += 1;
+      state.reputation += 15;
+      state.playerMarketScore += tnd.marketShareBoost;
+      if (!state.completedTenderTemplateIds.includes(tnd.templateId)) {
+        state.completedTenderTemplateIds.push(tnd.templateId);
+      }
+      delete state.activeTenders[id];
+      pushNotification(
+        state,
+        'info',
+        'Büyük İhale Tamamlandı!',
+        `${tnd.title} başarıyla bitti! +${tnd.completionBonus.toLocaleString('tr-TR')} ₺ prim, +15 itibar ve büyük pazar payı artışı kazandın.`
+      );
+    } else if (now >= tnd.deadlineTotalHours) {
+      state.money -= tnd.penaltyFee;
+      state.stats.totalUpkeepCost += tnd.penaltyFee;
+      state.currentMonthExpenses += tnd.penaltyFee;
+      state.reputation = Math.max(0, state.reputation - 8);
+      state.playerMarketScore = Math.max(5, state.playerMarketScore - 25);
+      delete state.activeTenders[id];
+      pushNotification(
+        state,
+        'critical',
+        'Büyük İhale İhlali!',
+        `${tnd.title} süresinde bitmedi (${tnd.completedTrips}/${tnd.requiredTrips}). ${tnd.penaltyFee.toLocaleString('tr-TR')} ₺ ceza kesildi.`
+      );
+    }
+  }
+}
+
+function updateRivalsMonthly(state: GameState): void {
+  // Oyuncu pazar skoru hafif doğal erime yaşar; aktif kalmak gerekir
+  state.playerMarketScore = Math.max(5, state.playerMarketScore * 0.97);
+
+  for (const rival of state.rivals) {
+    const growth = 0.992 + nextRandom(state) * 0.024; // Aylık -%0.8 ile +%1.6 arası
+    rival.score = Math.max(80, Math.round(rival.score * growth));
+    rival.monthlyRevenue = Math.round(rival.score * 2900);
+    if (nextRandom(state) < 0.08 && rival.truckCount < 35) {
+      rival.truckCount += 1;
+    }
+  }
+}
+
+/**
+ * M6: Şube Müdürleri — bağlı şubedeki boş araçları otomatik sefere çıkarır.
+ */
+export function runBranchManagers(state: GameState): void {
+  for (const branch of Object.values(state.branches)) {
+    if (!branch.managerId || branch.managerMode === 'paused') continue;
+
+    for (const truck of Object.values(state.trucks)) {
+      if (truck.homeBranchCityId !== branch.cityId) continue;
+      if (truck.activeTripId || !truck.driverId) continue;
+
+      const driver = state.drivers[truck.driverId];
+      if (!driver || driver.activeTripId || driver.restHoursRemaining > 0) continue;
+
+      const trailer = truck.trailerId ? state.trailers[truck.trailerId] : null;
+      let dispatched = false;
+
+      // 1. Öncelik (Kontrat/İhale Öncelikli modda): Bulunduğu şehirdeki ihale veya kontrat
+      if (branch.managerMode === 'contracts_first' && trailer) {
+        for (const tnd of Object.values(state.activeTenders)) {
+          if (
+            tnd.originCityId === truck.cityId &&
+            tnd.trailerType === trailer.type &&
+            tnd.completedTrips + tnd.inTransitTrips < tnd.requiredTrips
+          ) {
+            const reqCert = TRAILER_REQUIRED_CERT[tnd.trailerType];
+            if (!reqCert || driver.certifications.includes(reqCert)) {
+              if (dispatchTenderTrip(state, truck.id, tnd.id).ok) {
+                dispatched = true;
+                break;
+              }
+            }
+          }
+        }
+        if (dispatched) continue;
+
+        for (const cnt of Object.values(state.activeContracts)) {
+          if (
+            cnt.originCityId === truck.cityId &&
+            cnt.trailerType === trailer.type &&
+            cnt.completedTrips + cnt.inTransitTrips < cnt.requiredTrips
+          ) {
+            const reqCert = TRAILER_REQUIRED_CERT[cnt.trailerType];
+            if (!reqCert || driver.certifications.includes(reqCert)) {
+              if (dispatchContractTrip(state, truck.id, cnt.id).ok) {
+                dispatched = true;
+                break;
+              }
+            }
+          }
+        }
+        if (dispatched) continue;
+      }
+
+      // 2. Öncelik: Bulunduğu şehirdeki en kârlı uygun spot iş
+      const jobsHere = Object.values(state.marketJobs)
+        .filter((j) => {
+          if (j.originCityId !== truck.cityId) return false;
+          if (trailer && j.trailerType !== trailer.type) return false;
+          const reqCert = TRAILER_REQUIRED_CERT[j.trailerType];
+          return !reqCert || driver.certifications.includes(reqCert);
+        })
+        .sort((a, b) => b.grossReward / b.distanceKm - a.grossReward / a.distanceKm);
+
+      if (jobsHere.length > 0) {
+        const res = trailer
+          ? dispatchCargoJob(state, truck.id, jobsHere[0].id)
+          : dispatchTractorOnlyJob(state, truck.id, jobsHere[0].id);
+        if (res.ok) continue;
+      }
+
+      // 3. Öncelik: En yakın uygun iş veya aktif ihale/kontrat çıkış şehrine kısa boş nakil
+      let bestCityId: string | null = null;
+      let bestDist = 550;
+      if (branch.managerMode === 'contracts_first' && trailer) {
+        for (const tnd of Object.values(state.activeTenders)) {
+          if (tnd.trailerType === trailer.type && tnd.completedTrips + tnd.inTransitTrips < tnd.requiredTrips && tnd.originCityId !== truck.cityId) {
+            const r = findRoute(truck.cityId, tnd.originCityId);
+            if (r && r.totalDistanceKm < bestDist) {
+              bestDist = r.totalDistanceKm;
+              bestCityId = tnd.originCityId;
+            }
+          }
+        }
+      }
+      if (!bestCityId) {
+        for (const j of Object.values(state.marketJobs)) {
+          if (j.originCityId === truck.cityId) continue;
+          if (trailer && j.trailerType !== trailer.type) continue;
+          const reqCert = TRAILER_REQUIRED_CERT[j.trailerType];
+          if (reqCert && !driver.certifications.includes(reqCert)) continue;
+          const r = findRoute(truck.cityId, j.originCityId);
+          if (r && r.totalDistanceKm < bestDist) {
+            bestDist = r.totalDistanceKm;
+            bestCityId = j.originCityId;
+          }
+        }
+      }
+      if (bestCityId) {
+        dispatchDeadhead(state, truck.id, bestCityId);
+      }
+    }
+  }
+}
+
+function processDailyCosts(state: GameState): void {
+  for (const truck of Object.values(state.trucks)) {
+    if (!truck.activeTripId && !state.branches[truck.cityId]) {
+      state.money -= ECONOMY.parkingDailyFee;
+      state.stats.totalUpkeepCost += ECONOMY.parkingDailyFee;
+      state.currentMonthExpenses += ECONOMY.parkingDailyFee;
+    }
+  }
+  updateRoadEvents(state);
+  checkContracts(state);
+  checkTenders(state);
+}
+
+function processMonthlyCostsAndSnapshot(state: GameState, closedYear: number, closedMonth: number): void {
+  for (const driver of Object.values(state.drivers)) {
+    if (!driver.isPlayer && driver.monthlySalary > 0) {
+      state.money -= driver.monthlySalary;
+      state.stats.totalSalaryCost += driver.monthlySalary;
+      state.currentMonthExpenses += driver.monthlySalary;
+    }
+  }
+
+  for (const branch of Object.values(state.branches)) {
+    const upkeep = GARAGE_LEVELS[branch.garageLevel].monthlyUpkeep;
+    state.money -= upkeep;
+    state.stats.totalUpkeepCost += upkeep;
+    state.currentMonthExpenses += upkeep;
+    if (branch.managerId) {
+      state.money -= ECONOMY.branchManagerMonthlySalary;
+      state.stats.totalSalaryCost += ECONOMY.branchManagerMonthlySalary;
+      state.currentMonthExpenses += ECONOMY.branchManagerMonthlySalary;
+    }
+  }
+  updateRivalsMonthly(state);
+
+  const finishedLoanIds: string[] = [];
+  for (const loan of Object.values(state.loans)) {
+    const payment = Math.min(loan.monthlyPayment, loan.remainingBalance);
+    if (state.money >= payment) {
+      state.money -= payment;
+      loan.remainingBalance -= payment;
+      loan.remainingMonths = Math.max(0, loan.remainingMonths - 1);
+      const interestPart = Math.round(payment * 0.18);
+      state.stats.totalLoanInterestPaid += interestPart;
+      state.currentMonthExpenses += payment;
+      state.creditScore = Math.min(100, state.creditScore + 1);
+      if (loan.remainingBalance <= 0) {
+        finishedLoanIds.push(loan.id);
+      }
+    } else {
+      loan.missedPayments += 1;
+      loan.remainingBalance += Math.round(payment * 0.08);
+      state.creditScore = Math.max(10, state.creditScore - 8);
+      pushNotification(
+        state,
+        'critical',
+        'Kredi Taksiti Aksadı!',
+        `${payment.toLocaleString('tr-TR')} ₺ tutarındaki taksit ödenemedi.`
+      );
+    }
+  }
+
+  for (const id of finishedLoanIds) {
+    delete state.loans[id];
+    state.creditScore = Math.min(100, state.creditScore + 3);
+    pushNotification(state, 'info', 'Kredi Tamamlandı', 'Bir banka kredin kapandı (+3 kredi notu).');
+  }
+
+  const rev = Math.round(state.currentMonthRevenue);
+  const exp = Math.round(state.currentMonthExpenses);
+  state.history.push({
+    year: closedYear,
+    month: closedMonth,
+    money: Math.round(state.money),
+    revenue: rev,
+    expenses: exp,
+    netCashFlow: rev - exp,
+    completedJobs: state.stats.completedJobs,
+    truckCount: Object.keys(state.trucks).length,
+    creditScore: state.creditScore,
+  });
+  if (state.history.length > 120) {
+    state.history.shift();
+  }
+  state.currentMonthRevenue = 0;
+  state.currentMonthExpenses = 0;
+}
+
+function advanceIdleDriverRest(state: GameState, deltaHours: number): void {
+  for (const driver of Object.values(state.drivers)) {
+    if (driver.activeTripId) continue;
+    if (driver.restHoursRemaining > 0) {
+      driver.restHoursRemaining = Math.max(0, driver.restHoursRemaining - deltaHours);
+      if (driver.restHoursRemaining === 0) driver.driveHoursSinceRest = 0;
+    } else if (driver.driveHoursSinceRest > 0) {
+      driver.driveHoursSinceRest = Math.max(0, driver.driveHoursSinceRest - deltaHours * 1.5);
+    }
+  }
+}
+
+function advanceTrips(state: GameState, deltaHours: number): void {
+  const completedIds: string[] = [];
+
+  for (const trip of Object.values(state.activeTrips)) {
+    const driver = state.drivers[trip.driverId];
+
+    // M5: Takograf zorunlu dinlenme (transfer hariç)
+    let activeDriveHours = deltaHours;
+    if (driver && trip.kind !== 'driver_transfer') {
+      if (driver.restHoursRemaining > 0) {
+        const restUsed = Math.min(driver.restHoursRemaining, activeDriveHours);
+        driver.restHoursRemaining -= restUsed;
+        activeDriveHours -= restUsed;
+        if (driver.restHoursRemaining <= 0.001) {
+          driver.restHoursRemaining = 0;
+          driver.driveHoursSinceRest = 0;
+        }
+      }
+
+      if (activeDriveHours > 0) {
+        const canDrive = Math.max(0, ECONOMY.tachographMaxDriveHours - driver.driveHoursSinceRest);
+        if (activeDriveHours >= canDrive) {
+          driver.driveHoursSinceRest = ECONOMY.tachographMaxDriveHours;
+          driver.restHoursRemaining = ECONOMY.tachographRestHours;
+          activeDriveHours = canDrive;
+        } else {
+          driver.driveHoursSinceRest += activeDriveHours;
+        }
+      }
+    }
+
+    if (activeDriveHours <= 0) continue;
+
+    const roadFactor = getCurrentRoadSpeedFactor(state, trip);
+    const stepKm = Math.min(
+      trip.avgSpeedKmh * roadFactor * activeDriveHours,
+      trip.totalDistanceKm - trip.traveledKm
+    );
+    trip.traveledKm += stepKm;
+
+    if (trip.truckId) {
+      const truck = state.trucks[trip.truckId];
+      if (truck) {
+        truck.km += stepKm;
+        const fuelCost = stepKm * trip.fuelCostPerKm;
+        const maintCost = stepKm * trip.maintenanceCostPerKm;
+        state.money -= fuelCost + maintCost;
+        state.stats.totalFuelCost += fuelCost;
+        state.stats.totalUpkeepCost += maintCost;
+        state.currentMonthExpenses += fuelCost + maintCost;
+      }
+    }
+
+    if (trip.kind === 'company_cargo' || trip.kind === 'tractor_only') {
+      state.stats.totalCargoKm += stepKm;
+    } else if (trip.kind === 'deadhead') {
+      state.stats.totalDeadheadKm += stepKm;
+    }
+
+    if (trip.traveledKm >= trip.totalDistanceKm - 0.001) {
+      completedIds.push(trip.id);
+    }
+  }
+
+  for (const id of completedIds) {
+    const trip = state.activeTrips[id];
+    const driver = state.drivers[trip.driverId];
+    if (driver) {
+      driver.cityId = trip.destCityId;
+      driver.activeTripId = null;
+      if (trip.kind === 'freelance' || trip.kind === 'tractor_only' || trip.kind === 'company_cargo') {
+        driver.completedJobs += 1;
+      }
+    }
+
+    if (trip.truckId) {
+      const truck = state.trucks[trip.truckId];
+      if (truck) {
+        truck.cityId = trip.destCityId;
+        truck.activeTripId = null;
+      }
+    }
+
+    if (trip.trailerId) {
+      const trailer = state.trailers[trip.trailerId];
+      if (trailer) {
+        trailer.cityId = trip.destCityId;
+      }
+    }
+
+    if (trip.contractId && state.activeContracts[trip.contractId]) {
+      const cnt = state.activeContracts[trip.contractId];
+      cnt.inTransitTrips = Math.max(0, cnt.inTransitTrips - 1);
+      cnt.completedTrips += 1;
+    }
+
+    if (trip.tenderId && state.activeTenders[trip.tenderId]) {
+      const tnd = state.activeTenders[trip.tenderId];
+      tnd.inTransitTrips = Math.max(0, tnd.inTransitTrips - 1);
+      tnd.completedTrips += 1;
+    }
+
+    if (trip.reward > 0) {
+      state.money += trip.reward;
+      state.stats.totalRevenue += trip.reward;
+      state.currentMonthRevenue += trip.reward;
+      state.stats.completedJobs += 1;
+      state.reputation += trip.kind === 'company_cargo' || trip.kind === 'tractor_only' ? 2 : 1;
+      state.playerMarketScore += trip.kind === 'company_cargo' ? 2.5 : trip.kind === 'tractor_only' ? 1.8 : 0.8;
+    }
+
+    delete state.activeTrips[id];
+  }
+
+  if (completedIds.length > 0) {
+    checkContracts(state);
+    checkTenders(state);
+  }
+}
+
+function checkCriticalAutoPause(state: GameState): void {
+  const criticalIds = computeLiveAlerts(state)
+    .filter((a) => a.severity === 'critical')
+    .map((a) => a.id);
+
+  const hasNewCritical = criticalIds.some((id) => !state.lastCriticalAlertIds.includes(id));
+  if (hasNewCritical && state.autoPauseOnCritical && state.speed > 0) {
+    state.speed = 0;
+  }
+  state.lastCriticalAlertIds = criticalIds;
+}
+
+export function stepSimulation(state: GameState, deltaHours: number): void {
+  if (deltaHours <= 0) return;
+
+  const prevDay = state.calendar.day;
+  const prevTwoHour = Math.floor(state.calendar.totalHours / 2);
+  const prevWeek = Math.floor(state.calendar.totalHours / (24 * 7));
+  const prevMonth = state.calendar.month;
+  const prevYear = state.calendar.year;
+
+  state.calendar.hour += deltaHours;
+  state.calendar.totalHours += deltaHours;
+
+  while (state.calendar.hour >= 24) {
+    state.calendar.hour -= 24;
+    state.calendar.day += 1;
+    if (state.calendar.day > 30) {
+      state.calendar.day = 1;
+      state.calendar.month += 1;
+      if (state.calendar.month > 12) {
+        state.calendar.month = 1;
+        state.calendar.year += 1;
+      }
+      state.calendar.season = monthToSeason(state.calendar.month);
+    }
+  }
+
+  advanceIdleDriverRest(state, deltaHours);
+  advanceTrips(state, deltaHours);
+  if (Math.floor(state.calendar.totalHours / 2) !== prevTwoHour) {
+    runBranchManagers(state);
+  }
+
+  if (state.calendar.day !== prevDay) {
+    processDailyCosts(state);
+    refreshMarket(state);
+  }
+
+  const currWeek = Math.floor(state.calendar.totalHours / (24 * 7));
+  if (currWeek !== prevWeek) {
+    updateFuelMarket(state);
+  }
+
+  if (state.calendar.month !== prevMonth) {
+    processMonthlyCostsAndSnapshot(state, prevYear, prevMonth);
+  }
+
+  evaluateAchievements(state);
+  checkCriticalAutoPause(state);
+}

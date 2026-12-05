@@ -1,0 +1,891 @@
+import { CITY_MAP } from '../data/cities';
+import { MANAGER_NAMES, TENDER_TEMPLATE_MAP } from '../data/competition';
+import {
+  DRIVER_CERT_MAP,
+  DRIVER_NAMES,
+  ECONOMY,
+  GARAGE_LEVELS,
+  LOAN_PACKAGE_MAP,
+  SEASON_MULTIPLIERS,
+  TRAILER_REQUIRED_CERT,
+} from '../data/economy';
+import { TRAILER_MODEL_MAP, TRUCK_MODEL_MAP } from '../data/fleet';
+import { pushNotification } from './analytics';
+import { nextRandom, pickOne } from './rng';
+import { findRoute } from './routing';
+import type {
+  ActionResult,
+  ActiveTrip,
+  DriverCert,
+  GameState,
+  GarageLevel,
+  LoanPackageId,
+  ManagerMode,
+  TrailerType,
+} from './types';
+
+function nextId(state: GameState, prefix: string): string {
+  state.nextEntitySeq += 1;
+  return `${prefix}_${state.nextEntitySeq}`;
+}
+
+export function getClosedRoadIds(state: GameState): Set<string> {
+  const closed = new Set<string>();
+  for (const ev of Object.values(state.roadEvents)) {
+    if (ev.status === 'closed') closed.add(ev.roadId);
+  }
+  return closed;
+}
+
+export function getBranchTruckCount(state: GameState, branchCityId: string): number {
+  return Object.values(state.trucks).filter((t) => t.homeBranchCityId === branchCityId).length;
+}
+
+export function getBranchCapacity(state: GameState, branchCityId: string): number {
+  const branch = state.branches[branchCityId];
+  if (!branch) return 0;
+  return GARAGE_LEVELS[branch.garageLevel].capacity;
+}
+
+export function getBranchDiscountRate(state: GameState, branchCityId: string): number {
+  const branch = state.branches[branchCityId];
+  if (!branch) return 0;
+  return GARAGE_LEVELS[branch.garageLevel].discountRate;
+}
+
+export function getHubBonusMultiplier(state: GameState, originCityId: string, destCityId: string): number {
+  const originHub = state.branches[originCityId]?.garageLevel === 3;
+  const destHub = state.branches[destCityId]?.garageLevel === 3;
+  return originHub || destHub ? 1 + ECONOMY.hubBonusRate : 1;
+}
+
+export function updateCareerStage(state: GameState): void {
+  const truckCount = Object.keys(state.trucks).length;
+  const branchCount = Object.keys(state.branches).length;
+  if (truckCount >= 10 && branchCount >= 3) {
+    state.careerStage = 'national';
+  } else if (truckCount >= 3 && branchCount >= 2) {
+    state.careerStage = 'regional';
+  } else if (truckCount >= 1 && state.companyName) {
+    state.careerStage = 'owner_operator';
+  } else {
+    state.careerStage = 'freelancer';
+  }
+}
+
+export function startFreelanceJob(state: GameState, jobId: string): ActionResult {
+  const player = state.drivers['player'];
+  if (!player) return { ok: false, error: 'player_not_found' };
+  if (player.activeTripId) return { ok: false, error: 'driver_busy' };
+  if (player.assignedTruckId) return { ok: false, error: 'driver_assigned_to_truck' };
+
+  const job = state.marketJobs[jobId];
+  if (!job) return { ok: false, error: 'job_not_found' };
+  if (job.originCityId !== player.cityId) return { ok: false, error: 'not_in_origin_city' };
+
+  const route = findRoute(job.originCityId, job.destCityId, getClosedRoadIds(state));
+  if (!route) return { ok: false, error: 'route_not_found' };
+
+  const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
+  const tripId = nextId(state, 'trip');
+  const trip: ActiveTrip = {
+    id: tripId,
+    kind: 'freelance',
+    originCityId: job.originCityId,
+    destCityId: job.destCityId,
+    pathCityIds: route.pathCityIds,
+    totalDistanceKm: route.totalDistanceKm,
+    traveledKm: 0,
+    avgSpeedKmh: route.avgSpeedKmh * seasonSpeed,
+    truckId: null,
+    trailerId: null,
+    trailerType: job.trailerType,
+    driverId: player.id,
+    contractId: null,
+    tenderId: null,
+    reward: job.freelancerReward,
+    fuelCostPerKm: 0,
+    maintenanceCostPerKm: 0,
+    cargoName: job.cargoName,
+  };
+
+  state.activeTrips[tripId] = trip;
+  player.activeTripId = tripId;
+  delete state.marketJobs[jobId];
+  return { ok: true, createdId: tripId };
+}
+
+export function foundCompany(state: GameState, companyName: string, hqCityId: string): ActionResult {
+  if (state.companyName) return { ok: false, error: 'company_already_exists' };
+  if (!CITY_MAP[hqCityId]) return { ok: false, error: 'invalid_city' };
+
+  state.companyName = companyName.trim() || 'Anadolu Lojistik A.Ş.';
+  state.hqCityId = hqCityId;
+  state.branches[hqCityId] = {
+    cityId: hqCityId,
+    isHq: true,
+    garageLevel: 1,
+    managerId: null,
+    managerName: null,
+    managerMode: 'contracts_first',
+  };
+  updateCareerStage(state);
+  pushNotification(
+    state,
+    'info',
+    'Şirket Kuruldu',
+    `${state.companyName} ana merkezi ${CITY_MAP[hqCityId].name} şehrinde açıldı.`
+  );
+  return { ok: true };
+}
+
+export function openBranch(state: GameState, cityId: string): ActionResult {
+  if (!state.companyName) return { ok: false, error: 'no_company' };
+  if (!CITY_MAP[cityId]) return { ok: false, error: 'invalid_city' };
+  if (state.branches[cityId]) return { ok: false, error: 'branch_exists' };
+  if (state.money < ECONOMY.branchOpenCost) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= ECONOMY.branchOpenCost;
+  state.branches[cityId] = {
+    cityId,
+    isHq: false,
+    garageLevel: 1,
+    managerId: null,
+    managerName: null,
+    managerMode: 'contracts_first',
+  };
+  updateCareerStage(state);
+  return { ok: true };
+}
+
+export function upgradeBranchGarage(state: GameState, cityId: string): ActionResult {
+  const branch = state.branches[cityId];
+  if (!branch) return { ok: false, error: 'no_branch_in_city' };
+  if (branch.garageLevel >= 3) return { ok: false, error: 'max_garage_level' };
+
+  const nextLevel = (branch.garageLevel + 1) as GarageLevel;
+  const cost = GARAGE_LEVELS[nextLevel].upgradeCost;
+  if (state.money < cost) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= cost;
+  branch.garageLevel = nextLevel;
+  return { ok: true };
+}
+
+export function buyTruck(state: GameState, modelId: string, deliveryCityId: string): ActionResult {
+  const model = TRUCK_MODEL_MAP[modelId];
+  if (!model) return { ok: false, error: 'invalid_truck_model' };
+  if (!state.branches[deliveryCityId]) return { ok: false, error: 'no_branch_in_city' };
+
+  const used = getBranchTruckCount(state, deliveryCityId);
+  const cap = getBranchCapacity(state, deliveryCityId);
+  if (used >= cap) return { ok: false, error: 'garage_capacity_full' };
+  if (state.money < model.price) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= model.price;
+  const id = nextId(state, 'trk');
+  state.trucks[id] = {
+    id,
+    modelId,
+    cityId: deliveryCityId,
+    homeBranchCityId: deliveryCityId,
+    trailerId: null,
+    driverId: null,
+    activeTripId: null,
+    km: 0,
+    condition: 100,
+  };
+  updateCareerStage(state);
+  return { ok: true, createdId: id };
+}
+
+export function buyTrailer(state: GameState, type: TrailerType, deliveryCityId: string): ActionResult {
+  const model = TRAILER_MODEL_MAP[type];
+  if (!model) return { ok: false, error: 'invalid_trailer_type' };
+  if (!state.branches[deliveryCityId]) return { ok: false, error: 'no_branch_in_city' };
+  if (state.money < model.price) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= model.price;
+  const id = nextId(state, 'trl');
+  state.trailers[id] = {
+    id,
+    type,
+    cityId: deliveryCityId,
+    attachedTruckId: null,
+  };
+  return { ok: true, createdId: id };
+}
+
+export function hireDriver(state: GameState, cityId: string): ActionResult {
+  if (!state.branches[cityId]) return { ok: false, error: 'no_branch_in_city' };
+  if (state.money < ECONOMY.hiredDriverSignOnFee) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= ECONOMY.hiredDriverSignOnFee;
+  const id = nextId(state, 'drv');
+  const starterCerts: DriverCert[] = nextRandom(state) < 0.35 ? ['reefer'] : [];
+  state.drivers[id] = {
+    id,
+    name: pickOne(state, DRIVER_NAMES),
+    cityId,
+    assignedTruckId: null,
+    activeTripId: null,
+    monthlySalary: ECONOMY.hiredDriverBaseSalary,
+    level: 1,
+    completedJobs: 0,
+    isPlayer: false,
+    driveHoursSinceRest: 0,
+    restHoursRemaining: 0,
+    certifications: starterCerts,
+  };
+  return { ok: true, createdId: id };
+}
+
+/**
+ * Şoföre uzmanlık belgesi eğitimi verir (ADR, Frigo, Ağır Nakliye, Ekonomik Sürüş).
+ */
+export function trainDriver(state: GameState, driverId: string, cert: DriverCert): ActionResult {
+  const driver = state.drivers[driverId];
+  const certDef = DRIVER_CERT_MAP[cert];
+  if (!driver || !certDef) return { ok: false, error: 'entity_not_found' };
+  if (driver.certifications.includes(cert)) return { ok: false, error: 'already_certified' };
+  if (state.money < certDef.trainingCost) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= certDef.trainingCost;
+  state.stats.totalUpkeepCost += certDef.trainingCost;
+  state.currentMonthExpenses += certDef.trainingCost;
+  driver.certifications.push(cert);
+  pushNotification(
+    state,
+    'info',
+    'Şoför Belgesi Alındı',
+    `${driver.name} artık ${certDef.name} belgesine sahip.`
+  );
+  return { ok: true };
+}
+
+export function attachTrailer(state: GameState, truckId: string, trailerId: string): ActionResult {
+  const truck = state.trucks[truckId];
+  const trailer = state.trailers[trailerId];
+  if (!truck || !trailer) return { ok: false, error: 'entity_not_found' };
+  if (truck.activeTripId) return { ok: false, error: 'truck_busy' };
+  if (truck.trailerId) return { ok: false, error: 'truck_already_has_trailer' };
+  if (trailer.attachedTruckId) return { ok: false, error: 'trailer_already_attached' };
+  if (truck.cityId !== trailer.cityId) return { ok: false, error: 'different_cities' };
+
+  truck.trailerId = trailer.id;
+  trailer.attachedTruckId = truck.id;
+  return { ok: true };
+}
+
+export function detachTrailer(state: GameState, truckId: string): ActionResult {
+  const truck = state.trucks[truckId];
+  if (!truck) return { ok: false, error: 'truck_not_found' };
+  if (truck.activeTripId) return { ok: false, error: 'truck_busy' };
+  if (!truck.trailerId) return { ok: false, error: 'no_trailer_attached' };
+
+  const trailer = state.trailers[truck.trailerId];
+  if (trailer) trailer.attachedTruckId = null;
+  truck.trailerId = null;
+  return { ok: true };
+}
+
+export function assignDriver(state: GameState, truckId: string, driverId: string): ActionResult {
+  const truck = state.trucks[truckId];
+  const driver = state.drivers[driverId];
+  if (!truck || !driver) return { ok: false, error: 'entity_not_found' };
+  if (truck.activeTripId || driver.activeTripId) return { ok: false, error: 'entity_busy' };
+  if (truck.driverId) return { ok: false, error: 'truck_already_has_driver' };
+  if (driver.assignedTruckId) return { ok: false, error: 'driver_already_assigned' };
+  if (truck.cityId !== driver.cityId) return { ok: false, error: 'different_cities' };
+
+  truck.driverId = driver.id;
+  driver.assignedTruckId = truck.id;
+  return { ok: true };
+}
+
+export function unassignDriver(state: GameState, truckId: string): ActionResult {
+  const truck = state.trucks[truckId];
+  if (!truck) return { ok: false, error: 'truck_not_found' };
+  if (truck.activeTripId) return { ok: false, error: 'truck_busy' };
+  if (!truck.driverId) return { ok: false, error: 'no_driver_assigned' };
+
+  const driver = state.drivers[truck.driverId];
+  if (driver) driver.assignedTruckId = null;
+  truck.driverId = null;
+  return { ok: true };
+}
+
+export function dispatchCargoJob(state: GameState, truckId: string, jobId: string): ActionResult {
+  const truck = state.trucks[truckId];
+  const job = state.marketJobs[jobId];
+  if (!truck || !job) return { ok: false, error: 'entity_not_found' };
+  if (truck.activeTripId) return { ok: false, error: 'truck_busy' };
+  if (!truck.driverId) return { ok: false, error: 'no_driver_assigned' };
+  if (!truck.trailerId) return { ok: false, error: 'no_trailer_attached' };
+
+  const driver = state.drivers[truck.driverId];
+  const trailer = state.trailers[truck.trailerId];
+  if (!driver || !trailer) return { ok: false, error: 'linked_entity_missing' };
+  if (driver.activeTripId) return { ok: false, error: 'driver_busy' };
+
+  if (
+    truck.cityId !== job.originCityId ||
+    trailer.cityId !== job.originCityId ||
+    driver.cityId !== job.originCityId
+  ) {
+    return { ok: false, error: 'not_all_in_origin_city' };
+  }
+
+  if (trailer.type !== job.trailerType) {
+    return { ok: false, error: 'incompatible_trailer_type' };
+  }
+
+  // M5: Uzmanlık belgesi kontrolü (Frigo, ADR, Ağır Nakliye)
+  const reqCert = TRAILER_REQUIRED_CERT[job.trailerType];
+  if (reqCert && !driver.certifications.includes(reqCert)) {
+    return { ok: false, error: `missing_cert_${reqCert}` };
+  }
+
+  const route = findRoute(job.originCityId, job.destCityId, getClosedRoadIds(state));
+  if (!route) return { ok: false, error: 'route_not_found' };
+
+  const model = TRUCK_MODEL_MAP[truck.modelId];
+  const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
+  const discount = 1 - getBranchDiscountRate(state, truck.homeBranchCityId);
+  const ecoMul = driver.certifications.includes('eco') ? 1 - ECONOMY.ecoFuelSavingsRate : 1;
+  const fuelCostPerKm = (model.fuelPer100Km / 100) * state.fuelPricePerLiter * discount * ecoMul;
+  const maintenanceCostPerKm = ECONOMY.maintenanceCostPerKm * discount;
+
+  const tripId = nextId(state, 'trip');
+  const trip: ActiveTrip = {
+    id: tripId,
+    kind: 'company_cargo',
+    originCityId: job.originCityId,
+    destCityId: job.destCityId,
+    pathCityIds: route.pathCityIds,
+    totalDistanceKm: route.totalDistanceKm,
+    traveledKm: 0,
+    avgSpeedKmh: route.avgSpeedKmh * model.speedBonus * seasonSpeed,
+    truckId: truck.id,
+    trailerId: trailer.id,
+    trailerType: trailer.type,
+    driverId: driver.id,
+    contractId: null,
+    tenderId: null,
+    reward: Math.round(job.grossReward * getHubBonusMultiplier(state, job.originCityId, job.destCityId)),
+    fuelCostPerKm,
+    maintenanceCostPerKm,
+    cargoName: job.cargoName,
+  };
+
+  state.activeTrips[tripId] = trip;
+  truck.activeTripId = tripId;
+  driver.activeTripId = tripId;
+  delete state.marketJobs[jobId];
+  return { ok: true, createdId: tripId };
+}
+
+
+/**
+ * M5.5: Dorsesiz (Müşteri Dorseli) çekici işi başlatma.
+ * Çekiciye dorse bağlı olmamalı; şoför ve çekici aynı şehirde olmalı ve belge şartı sağlanmalıdır.
+ */
+export function dispatchTractorOnlyJob(state: GameState, truckId: string, jobId: string): ActionResult {
+  const truck = state.trucks[truckId];
+  const job = state.marketJobs[jobId];
+  if (!truck || !job) return { ok: false, error: 'entity_not_found' };
+  if (truck.activeTripId) return { ok: false, error: 'truck_busy' };
+  if (!truck.driverId) return { ok: false, error: 'no_driver_assigned' };
+  if (truck.trailerId) return { ok: false, error: 'detach_trailer_first' };
+
+  const driver = state.drivers[truck.driverId];
+  if (!driver) return { ok: false, error: 'linked_entity_missing' };
+  if (driver.activeTripId) return { ok: false, error: 'driver_busy' };
+
+  if (truck.cityId !== job.originCityId || driver.cityId !== job.originCityId) {
+    return { ok: false, error: 'not_all_in_origin_city' };
+  }
+
+  const reqCert = TRAILER_REQUIRED_CERT[job.trailerType];
+  if (reqCert && !driver.certifications.includes(reqCert)) {
+    return { ok: false, error: `missing_cert_${reqCert}` };
+  }
+
+  const route = findRoute(job.originCityId, job.destCityId, getClosedRoadIds(state));
+  if (!route) return { ok: false, error: 'route_not_found' };
+
+  const model = TRUCK_MODEL_MAP[truck.modelId];
+  const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
+  const discount = 1 - getBranchDiscountRate(state, truck.homeBranchCityId);
+  const ecoMul = driver.certifications.includes('eco') ? 1 - ECONOMY.ecoFuelSavingsRate : 1;
+  const fuelCostPerKm = (model.fuelPer100Km / 100) * state.fuelPricePerLiter * discount * ecoMul;
+  const maintenanceCostPerKm = ECONOMY.maintenanceCostPerKm * discount;
+
+  const tripId = nextId(state, 'trip');
+  const trip: ActiveTrip = {
+    id: tripId,
+    kind: 'tractor_only',
+    originCityId: job.originCityId,
+    destCityId: job.destCityId,
+    pathCityIds: route.pathCityIds,
+    totalDistanceKm: route.totalDistanceKm,
+    traveledKm: 0,
+    avgSpeedKmh: route.avgSpeedKmh * model.speedBonus * seasonSpeed,
+    truckId: truck.id,
+    trailerId: null,
+    trailerType: job.trailerType,
+    driverId: driver.id,
+    contractId: null,
+    tenderId: null,
+    reward: Math.round(job.tractorOnlyReward * getHubBonusMultiplier(state, job.originCityId, job.destCityId)),
+    fuelCostPerKm,
+    maintenanceCostPerKm,
+    cargoName: job.cargoName,
+  };
+
+  state.activeTrips[tripId] = trip;
+  truck.activeTripId = tripId;
+  driver.activeTripId = tripId;
+  delete state.marketJobs[jobId];
+  return { ok: true, createdId: tripId };
+}
+
+/**
+ * M5: Düzenli firma kontratını imzalama.
+ */
+export function acceptContract(state: GameState, offerId: string): ActionResult {
+  if (!state.companyName) return { ok: false, error: 'requires_company' };
+  if (Object.keys(state.activeContracts).length >= ECONOMY.maxActiveContracts) {
+    return { ok: false, error: 'max_contracts_reached' };
+  }
+  const offer = state.contractOffers[offerId];
+  if (!offer) return { ok: false, error: 'offer_not_found' };
+  if (state.reputation < offer.minReputation) return { ok: false, error: 'low_reputation' };
+
+  const id = nextId(state, 'cnt');
+  state.activeContracts[id] = {
+    id,
+    clientName: offer.clientName,
+    originCityId: offer.originCityId,
+    destCityId: offer.destCityId,
+    cargoName: offer.cargoName,
+    trailerType: offer.trailerType,
+    distanceKm: offer.distanceKm,
+    requiredTrips: offer.requiredTrips,
+    completedTrips: 0,
+    inTransitTrips: 0,
+    rewardPerTrip: offer.rewardPerTrip,
+    completionBonus: offer.completionBonus,
+    penaltyFee: offer.penaltyFee,
+    deadlineTotalHours: state.calendar.totalHours + offer.durationDays * 24,
+  };
+  delete state.contractOffers[offerId];
+  pushNotification(
+    state,
+    'info',
+    'Kontrat İmzalandı',
+    `${offer.clientName}: ${CITY_MAP[offer.originCityId].name} → ${CITY_MAP[offer.destCityId].name} (${offer.requiredTrips} sefer).`
+  );
+  return { ok: true, createdId: id };
+}
+
+/**
+ * M5: Aktif bir kontrat için tır seferi başlatma.
+ */
+export function dispatchContractTrip(
+  state: GameState,
+  truckId: string,
+  contractId: string
+): ActionResult {
+  const truck = state.trucks[truckId];
+  const contract = state.activeContracts[contractId];
+  if (!truck || !contract) return { ok: false, error: 'entity_not_found' };
+  if (contract.completedTrips + contract.inTransitTrips >= contract.requiredTrips) {
+    return { ok: false, error: 'contract_quota_dispatched' };
+  }
+  if (truck.activeTripId) return { ok: false, error: 'truck_busy' };
+  if (!truck.driverId) return { ok: false, error: 'no_driver_assigned' };
+  if (!truck.trailerId) return { ok: false, error: 'no_trailer_attached' };
+
+  const driver = state.drivers[truck.driverId];
+  const trailer = state.trailers[truck.trailerId];
+  if (!driver || !trailer) return { ok: false, error: 'linked_entity_missing' };
+  if (driver.activeTripId) return { ok: false, error: 'driver_busy' };
+
+  if (
+    truck.cityId !== contract.originCityId ||
+    trailer.cityId !== contract.originCityId ||
+    driver.cityId !== contract.originCityId
+  ) {
+    return { ok: false, error: 'not_all_in_origin_city' };
+  }
+
+  if (trailer.type !== contract.trailerType) {
+    return { ok: false, error: 'incompatible_trailer_type' };
+  }
+
+  const reqCert = TRAILER_REQUIRED_CERT[contract.trailerType];
+  if (reqCert && !driver.certifications.includes(reqCert)) {
+    return { ok: false, error: `missing_cert_${reqCert}` };
+  }
+
+  const route = findRoute(contract.originCityId, contract.destCityId, getClosedRoadIds(state));
+  if (!route) return { ok: false, error: 'route_not_found' };
+
+  const model = TRUCK_MODEL_MAP[truck.modelId];
+  const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
+  const discount = 1 - getBranchDiscountRate(state, truck.homeBranchCityId);
+  const ecoMul = driver.certifications.includes('eco') ? 1 - ECONOMY.ecoFuelSavingsRate : 1;
+  const fuelCostPerKm = (model.fuelPer100Km / 100) * state.fuelPricePerLiter * discount * ecoMul;
+  const maintenanceCostPerKm = ECONOMY.maintenanceCostPerKm * discount;
+
+  const tripId = nextId(state, 'trip');
+  const trip: ActiveTrip = {
+    id: tripId,
+    kind: 'company_cargo',
+    originCityId: contract.originCityId,
+    destCityId: contract.destCityId,
+    pathCityIds: route.pathCityIds,
+    totalDistanceKm: route.totalDistanceKm,
+    traveledKm: 0,
+    avgSpeedKmh: route.avgSpeedKmh * model.speedBonus * seasonSpeed,
+    truckId: truck.id,
+    trailerId: trailer.id,
+    trailerType: trailer.type,
+    driverId: driver.id,
+    contractId: contract.id,
+    tenderId: null,
+    reward: Math.round(contract.rewardPerTrip * getHubBonusMultiplier(state, contract.originCityId, contract.destCityId)),
+    fuelCostPerKm,
+    maintenanceCostPerKm,
+    cargoName: `[Kontrat] ${contract.cargoName}`,
+  };
+
+  state.activeTrips[tripId] = trip;
+  truck.activeTripId = tripId;
+  driver.activeTripId = tripId;
+  contract.inTransitTrips += 1;
+  return { ok: true, createdId: tripId };
+}
+
+export function dispatchDeadhead(state: GameState, truckId: string, destCityId: string): ActionResult {
+  const truck = state.trucks[truckId];
+  if (!truck) return { ok: false, error: 'truck_not_found' };
+  if (!CITY_MAP[destCityId]) return { ok: false, error: 'invalid_city' };
+  if (truck.cityId === destCityId) return { ok: false, error: 'already_in_city' };
+  if (truck.activeTripId) return { ok: false, error: 'truck_busy' };
+  if (!truck.driverId) return { ok: false, error: 'no_driver_assigned' };
+
+  const driver = state.drivers[truck.driverId];
+  if (!driver || driver.cityId !== truck.cityId) return { ok: false, error: 'driver_not_with_truck' };
+
+  const route = findRoute(truck.cityId, destCityId, getClosedRoadIds(state));
+  if (!route) return { ok: false, error: 'route_not_found' };
+
+  const model = TRUCK_MODEL_MAP[truck.modelId];
+  const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
+  const discount = 1 - getBranchDiscountRate(state, truck.homeBranchCityId);
+  const ecoMul = driver.certifications.includes('eco') ? 1 - ECONOMY.ecoFuelSavingsRate : 1;
+  const fuelCostPerKm =
+    (model.fuelPer100Km / 100) * state.fuelPricePerLiter * ECONOMY.deadheadFuelFactor * discount * ecoMul;
+
+  const tripId = nextId(state, 'trip');
+  const trip: ActiveTrip = {
+    id: tripId,
+    kind: 'deadhead',
+    originCityId: truck.cityId,
+    destCityId,
+    pathCityIds: route.pathCityIds,
+    totalDistanceKm: route.totalDistanceKm,
+    traveledKm: 0,
+    avgSpeedKmh: route.avgSpeedKmh * model.speedBonus * seasonSpeed * 1.05,
+    truckId: truck.id,
+    trailerId: truck.trailerId,
+    trailerType: truck.trailerId ? (state.trailers[truck.trailerId]?.type ?? null) : null,
+    driverId: driver.id,
+    contractId: null,
+    tenderId: null,
+    reward: 0,
+    fuelCostPerKm,
+    maintenanceCostPerKm: ECONOMY.maintenanceCostPerKm * 0.7 * discount,
+    cargoName: 'Boş Nakil',
+  };
+
+  state.activeTrips[tripId] = trip;
+  truck.activeTripId = tripId;
+  driver.activeTripId = tripId;
+  return { ok: true, createdId: tripId };
+}
+
+export function transferDriver(state: GameState, driverId: string, destCityId: string): ActionResult {
+  const driver = state.drivers[driverId];
+  if (!driver) return { ok: false, error: 'driver_not_found' };
+  if (!CITY_MAP[destCityId]) return { ok: false, error: 'invalid_city' };
+  if (driver.cityId === destCityId) return { ok: false, error: 'already_in_city' };
+  if (driver.activeTripId) return { ok: false, error: 'driver_busy' };
+  if (driver.assignedTruckId) return { ok: false, error: 'unassign_truck_first' };
+
+  const route = findRoute(driver.cityId, destCityId);
+  if (!route) return { ok: false, error: 'route_not_found' };
+
+  const ticketCost = Math.round(
+    ECONOMY.driverTransferCostBase + route.totalDistanceKm * ECONOMY.driverTransferCostPerKm
+  );
+  if (state.money < ticketCost) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= ticketCost;
+  state.stats.totalUpkeepCost += ticketCost;
+  state.currentMonthExpenses += ticketCost;
+
+  const tripId = nextId(state, 'trip');
+  const trip: ActiveTrip = {
+    id: tripId,
+    kind: 'driver_transfer',
+    originCityId: driver.cityId,
+    destCityId,
+    pathCityIds: route.pathCityIds,
+    totalDistanceKm: route.totalDistanceKm,
+    traveledKm: 0,
+    avgSpeedKmh: ECONOMY.driverTransferSpeedKmh,
+    truckId: null,
+    trailerId: null,
+    trailerType: null,
+    driverId: driver.id,
+    contractId: null,
+    tenderId: null,
+    reward: 0,
+    fuelCostPerKm: 0,
+    maintenanceCostPerKm: 0,
+    cargoName: 'Otobüs Transferi',
+  };
+
+  state.activeTrips[tripId] = trip;
+  driver.activeTripId = tripId;
+  return { ok: true, createdId: tripId };
+}
+
+export function takeLoan(state: GameState, packageId: LoanPackageId): ActionResult {
+  const pkg = LOAN_PACKAGE_MAP[packageId];
+  if (!pkg) return { ok: false, error: 'invalid_loan_package' };
+  if (pkg.requiresCompany && !state.companyName) return { ok: false, error: 'requires_company' };
+  if (Object.keys(state.loans).length >= ECONOMY.maxActiveLoans) {
+    return { ok: false, error: 'max_loans_reached' };
+  }
+  if (state.creditScore < pkg.minCreditScore) return { ok: false, error: 'low_credit_score' };
+
+  const totalInterest = Math.round(pkg.principal * pkg.annualInterestRate * (pkg.termMonths / 12));
+  const totalRepayment = pkg.principal + totalInterest;
+  const monthlyPayment = Math.ceil(totalRepayment / pkg.termMonths);
+
+  const loanId = nextId(state, 'loan');
+  state.loans[loanId] = {
+    id: loanId,
+    packageId,
+    principal: pkg.principal,
+    remainingBalance: totalRepayment,
+    monthlyPayment,
+    remainingMonths: pkg.termMonths,
+    missedPayments: 0,
+  };
+  state.money += pkg.principal;
+  return { ok: true, createdId: loanId };
+}
+
+export function repayLoanEarly(state: GameState, loanId: string): ActionResult {
+  const loan = state.loans[loanId];
+  if (!loan) return { ok: false, error: 'loan_not_found' };
+  const payoffAmount = Math.round(loan.remainingBalance * 0.95);
+  if (state.money < payoffAmount) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= payoffAmount;
+  delete state.loans[loanId];
+  state.creditScore = Math.min(100, state.creditScore + 4);
+  return { ok: true };
+}
+
+
+/**
+ * M6: Seviye 2+ şubeye Şube Müdürü atama (otomatik filo yönetimi).
+ */
+export function hireBranchManager(state: GameState, cityId: string): ActionResult {
+  const branch = state.branches[cityId];
+  if (!branch) return { ok: false, error: 'no_branch_in_city' };
+  if (branch.garageLevel < 2) return { ok: false, error: 'requires_garage_level_2' };
+  if (branch.managerId) return { ok: false, error: 'manager_already_hired' };
+  if (state.money < ECONOMY.branchManagerSignOnFee) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= ECONOMY.branchManagerSignOnFee;
+  state.stats.totalUpkeepCost += ECONOMY.branchManagerSignOnFee;
+  state.currentMonthExpenses += ECONOMY.branchManagerSignOnFee;
+
+  const id = nextId(state, 'mgr');
+  const name = pickOne(state, MANAGER_NAMES);
+  branch.managerId = id;
+  branch.managerName = name;
+  branch.managerMode = 'contracts_first';
+
+  pushNotification(
+    state,
+    'info',
+    'Şube Müdürü Atandı',
+    `${CITY_MAP[cityId]?.name ?? cityId} şubesine ${name} atandı. Bu şubeye bağlı araçlar artık otomatik yönetiliyor.`
+  );
+  return { ok: true, createdId: id };
+}
+
+export function setBranchManagerMode(
+  state: GameState,
+  cityId: string,
+  mode: ManagerMode
+): ActionResult {
+  const branch = state.branches[cityId];
+  if (!branch || !branch.managerId) return { ok: false, error: 'no_manager' };
+  branch.managerMode = mode;
+  return { ok: true };
+}
+
+export function fireBranchManager(state: GameState, cityId: string): ActionResult {
+  const branch = state.branches[cityId];
+  if (!branch || !branch.managerId) return { ok: false, error: 'no_manager' };
+  branch.managerId = null;
+  branch.managerName = null;
+  branch.managerMode = 'paused';
+  return { ok: true };
+}
+
+/**
+ * M6: Büyük Devlet / Sanayi İhalesine girme.
+ */
+export function enterTender(state: GameState, templateId: string): ActionResult {
+  if (!state.companyName) return { ok: false, error: 'requires_company' };
+  const tpl = TENDER_TEMPLATE_MAP[templateId];
+  if (!tpl) return { ok: false, error: 'invalid_tender' };
+  if (state.completedTenderTemplateIds.includes(templateId)) {
+    return { ok: false, error: 'tender_already_completed' };
+  }
+  if (Object.values(state.activeTenders).some((t) => t.templateId === templateId)) {
+    return { ok: false, error: 'tender_already_active' };
+  }
+  if (Object.keys(state.activeTenders).length >= ECONOMY.maxActiveTenders) {
+    return { ok: false, error: 'max_tenders_reached' };
+  }
+  if (state.reputation < tpl.minReputation) return { ok: false, error: 'low_reputation' };
+  if (Object.keys(state.trucks).length < tpl.minTrucks) return { ok: false, error: 'insufficient_fleet' };
+
+  const route = findRoute(tpl.originCityId, tpl.destCityId);
+  if (!route) return { ok: false, error: 'route_not_found' };
+
+  const trailerDef = TRAILER_MODEL_MAP[tpl.trailerType];
+  const rewardPerTrip = Math.round(
+    route.totalDistanceKm * ECONOMY.baseRatePerKm * trailerDef.rateMultiplier * tpl.rewardMultiplier
+  );
+
+  const id = nextId(state, 'tnd');
+  state.activeTenders[id] = {
+    id,
+    templateId: tpl.id,
+    title: tpl.title,
+    clientName: tpl.clientName,
+    originCityId: tpl.originCityId,
+    destCityId: tpl.destCityId,
+    cargoName: tpl.cargoName,
+    trailerType: tpl.trailerType,
+    distanceKm: route.totalDistanceKm,
+    requiredTrips: tpl.requiredTrips,
+    completedTrips: 0,
+    inTransitTrips: 0,
+    rewardPerTrip,
+    completionBonus: tpl.completionBonus,
+    penaltyFee: tpl.penaltyFee,
+    marketShareBoost: tpl.marketShareBoost,
+    deadlineTotalHours: state.calendar.totalHours + tpl.durationDays * 24,
+  };
+
+  pushNotification(
+    state,
+    'info',
+    'Büyük İhale Kazanıldı!',
+    `${tpl.title} başladı: ${CITY_MAP[tpl.originCityId]?.name} → ${CITY_MAP[tpl.destCityId]?.name} (${tpl.requiredTrips} sefer / ${tpl.durationDays} gün).`
+  );
+  return { ok: true, createdId: id };
+}
+
+/**
+ * M6: Aktif bir Büyük İhale için tır seferi başlatma.
+ */
+export function dispatchTenderTrip(
+  state: GameState,
+  truckId: string,
+  tenderId: string
+): ActionResult {
+  const truck = state.trucks[truckId];
+  const tender = state.activeTenders[tenderId];
+  if (!truck || !tender) return { ok: false, error: 'entity_not_found' };
+  if (tender.completedTrips + tender.inTransitTrips >= tender.requiredTrips) {
+    return { ok: false, error: 'tender_quota_dispatched' };
+  }
+  if (truck.activeTripId) return { ok: false, error: 'truck_busy' };
+  if (!truck.driverId) return { ok: false, error: 'no_driver_assigned' };
+  if (!truck.trailerId) return { ok: false, error: 'no_trailer_attached' };
+
+  const driver = state.drivers[truck.driverId];
+  const trailer = state.trailers[truck.trailerId];
+  if (!driver || !trailer) return { ok: false, error: 'linked_entity_missing' };
+  if (driver.activeTripId) return { ok: false, error: 'driver_busy' };
+
+  if (
+    truck.cityId !== tender.originCityId ||
+    trailer.cityId !== tender.originCityId ||
+    driver.cityId !== tender.originCityId
+  ) {
+    return { ok: false, error: 'not_all_in_origin_city' };
+  }
+
+  if (trailer.type !== tender.trailerType) {
+    return { ok: false, error: 'incompatible_trailer_type' };
+  }
+
+  const reqCert = TRAILER_REQUIRED_CERT[tender.trailerType];
+  if (reqCert && !driver.certifications.includes(reqCert)) {
+    return { ok: false, error: `missing_cert_${reqCert}` };
+  }
+
+  const route = findRoute(tender.originCityId, tender.destCityId, getClosedRoadIds(state));
+  if (!route) return { ok: false, error: 'route_not_found' };
+
+  const model = TRUCK_MODEL_MAP[truck.modelId];
+  const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
+  const discount = 1 - getBranchDiscountRate(state, truck.homeBranchCityId);
+  const ecoMul = driver.certifications.includes('eco') ? 1 - ECONOMY.ecoFuelSavingsRate : 1;
+  const fuelCostPerKm = (model.fuelPer100Km / 100) * state.fuelPricePerLiter * discount * ecoMul;
+  const maintenanceCostPerKm = ECONOMY.maintenanceCostPerKm * discount;
+  const hubMul = getHubBonusMultiplier(state, tender.originCityId, tender.destCityId);
+
+  const tripId = nextId(state, 'trip');
+  const trip: ActiveTrip = {
+    id: tripId,
+    kind: 'company_cargo',
+    originCityId: tender.originCityId,
+    destCityId: tender.destCityId,
+    pathCityIds: route.pathCityIds,
+    totalDistanceKm: route.totalDistanceKm,
+    traveledKm: 0,
+    avgSpeedKmh: route.avgSpeedKmh * model.speedBonus * seasonSpeed,
+    truckId: truck.id,
+    trailerId: trailer.id,
+    trailerType: trailer.type,
+    driverId: driver.id,
+    contractId: null,
+    tenderId: tender.id,
+    reward: Math.round(tender.rewardPerTrip * hubMul),
+    fuelCostPerKm,
+    maintenanceCostPerKm,
+    cargoName: `[İhale] ${tender.cargoName}`,
+  };
+
+  state.activeTrips[tripId] = trip;
+  truck.activeTripId = tripId;
+  driver.activeTripId = tripId;
+  tender.inTransitTrips += 1;
+  return { ok: true, createdId: tripId };
+}
