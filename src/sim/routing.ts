@@ -3,6 +3,7 @@ import { ROADS, type RoadDef } from '../data/roads';
 export interface RouteResult {
   pathCityIds: string[];
   totalDistanceKm: number;
+  highwayDistanceKm: number;
   estimatedHours: number;
   avgSpeedKmh: number;
 }
@@ -32,7 +33,7 @@ export function findRoute(
   closedRoadIds?: ReadonlySet<string>
 ): RouteResult | null {
   if (fromCityId === toCityId) {
-    return { pathCityIds: [fromCityId], totalDistanceKm: 0, estimatedHours: 0, avgSpeedKmh: 80 };
+    return { pathCityIds: [fromCityId], totalDistanceKm: 0, highwayDistanceKm: 0, estimatedHours: 0, avgSpeedKmh: 80 };
   }
 
   const hasClosures = closedRoadIds && closedRoadIds.size > 0;
@@ -44,6 +45,7 @@ export function findRoute(
 
   const distHours: Record<string, number> = { [fromCityId]: 0 };
   const distKm: Record<string, number> = { [fromCityId]: 0 };
+  const distHwyKm: Record<string, number> = { [fromCityId]: 0 };
   const prev: Record<string, string | null> = { [fromCityId]: null };
   const visited = new Set<string>();
   const queue: string[] = [fromCityId];
@@ -71,6 +73,7 @@ export function findRoute(
       if (distHours[edge.to] === undefined || altHours < distHours[edge.to]) {
         distHours[edge.to] = altHours;
         distKm[edge.to] = distKm[current] + edge.road.distanceKm;
+        distHwyKm[edge.to] = distHwyKm[current] + (edge.road.roadClass === 'highway' ? edge.road.distanceKm : 0);
         prev[edge.to] = current;
         queue.push(edge.to);
       }
@@ -92,10 +95,12 @@ export function findRoute(
   }
 
   const totalDistanceKm = distKm[toCityId];
+  const highwayDistanceKm = distHwyKm[toCityId] ?? 0;
   const estimatedHours = distHours[toCityId];
   const result: RouteResult = {
     pathCityIds,
     totalDistanceKm,
+    highwayDistanceKm,
     estimatedHours,
     avgSpeedKmh: totalDistanceKm / Math.max(estimatedHours, 0.01),
   };

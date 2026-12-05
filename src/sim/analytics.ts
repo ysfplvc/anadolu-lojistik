@@ -47,7 +47,8 @@ export function computeForecast(state: GameState): FinancialForecast {
     nextMonthLoanPayments += Math.min(loan.monthlyPayment, loan.remainingBalance);
   }
 
-  const nextMonthTotalFixed = nextMonthSalaries + nextMonthBranchUpkeep + nextMonthLoanPayments;
+  const nextMonthTruckFixed = Object.keys(state.trucks).length * ECONOMY.truckMonthlyFixedCost;
+  const nextMonthTotalFixed = nextMonthSalaries + nextMonthBranchUpkeep + nextMonthTruckFixed + nextMonthLoanPayments;
 
   const recent = state.history.slice(-3);
   let avgMonthlyRevenue = state.currentMonthRevenue;
@@ -85,6 +86,7 @@ export function computeForecast(state: GameState): FinancialForecast {
   return {
     nextMonthSalaries,
     nextMonthBranchUpkeep,
+    nextMonthTruckFixed,
     nextMonthLoanPayments,
     nextMonthTotalFixed,
     avgMonthlyRevenue,

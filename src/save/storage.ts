@@ -2,7 +2,7 @@ import { INITIAL_RIVALS } from '../data/competition';
 import { ECONOMY } from '../data/economy';
 import type { GameState } from '../sim/types';
 
-export const CURRENT_SAVE_VERSION = 7;
+export const CURRENT_SAVE_VERSION = 8;
 const DB_NAME = 'anadolu_lojistik_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'saves';
@@ -50,6 +50,7 @@ export function migrateState(raw: GameState): GameState {
   const migrated: GameState = {
     ...raw,
     saveVersion: CURRENT_SAVE_VERSION,
+    gameMode: raw.gameMode ?? 'career',
     creditScore: typeof raw.creditScore === 'number' ? raw.creditScore : ECONOMY.startingCreditScore,
     fuelTrend: raw.fuelTrend ?? 'stable',
     loans: raw.loans ?? {},
@@ -70,6 +71,7 @@ export function migrateState(raw: GameState): GameState {
     lastCriticalAlertIds: Array.isArray(raw.lastCriticalAlertIds) ? raw.lastCriticalAlertIds : [],
     stats: {
       ...raw.stats,
+      totalTollCost: raw.stats?.totalTollCost ?? 0,
       totalLoanInterestPaid: raw.stats?.totalLoanInterestPaid ?? 0,
       completedContracts: raw.stats?.completedContracts ?? 0,
       completedTenders: raw.stats?.completedTenders ?? 0,
@@ -97,6 +99,9 @@ export function migrateState(raw: GameState): GameState {
     if (trip.contractId === undefined) trip.contractId = null;
     if (trip.trailerType === undefined) trip.trailerType = null;
     if (trip.tenderId === undefined) trip.tenderId = null;
+    if (typeof trip.tollCostPerKm !== 'number') trip.tollCostPerKm = 0;
+    if (typeof trip.driverBonus !== 'number') trip.driverBonus = 0;
+    if (typeof trip.loadingHoursRemaining !== 'number') trip.loadingHoursRemaining = 0;
   }
 
   for (const job of Object.values(migrated.marketJobs)) {

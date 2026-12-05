@@ -9,6 +9,7 @@ export type DriverCert = 'reefer' | 'adr' | 'heavy' | 'eco';
 export type FuelTrend = 'rising' | 'stable' | 'falling';
 export type RoadEventStatus = 'warning' | 'slow' | 'closed';
 export type ManagerMode = 'contracts_first' | 'autonomous' | 'paused';
+export type GameMode = 'career' | 'test';
 
 export interface CalendarState {
   year: number;
@@ -94,6 +95,9 @@ export interface ActiveTrip {
   reward: number;
   fuelCostPerKm: number;
   maintenanceCostPerKm: number;
+  tollCostPerKm: number;
+  driverBonus: number;
+  loadingHoursRemaining: number;
   cargoName: string;
 }
 
@@ -221,6 +225,7 @@ export interface LiveAlert {
 export interface FinancialForecast {
   nextMonthSalaries: number;
   nextMonthBranchUpkeep: number;
+  nextMonthTruckFixed: number;
   nextMonthLoanPayments: number;
   nextMonthTotalFixed: number;
   avgMonthlyRevenue: number;
@@ -237,6 +242,7 @@ export interface EconomyStats {
   totalFuelCost: number;
   totalSalaryCost: number;
   totalUpkeepCost: number;
+  totalTollCost: number;
   totalLoanInterestPaid: number;
   totalDeadheadKm: number;
   totalCargoKm: number;
@@ -247,6 +253,7 @@ export interface EconomyStats {
 
 export interface GameState {
   saveVersion: number;
+  gameMode: GameMode;
   seed: number;
   rngState: number;
   nextEntitySeq: number;

@@ -1,12 +1,14 @@
 import { CITY_MAP } from '../data/cities';
 import { MANAGER_NAMES, TENDER_TEMPLATE_MAP } from '../data/competition';
 import {
+  calculateDriverTripBonus,
   DRIVER_CERT_MAP,
   DRIVER_NAMES,
   ECONOMY,
   GARAGE_LEVELS,
   LOAN_PACKAGE_MAP,
   SEASON_MULTIPLIERS,
+  TRAILER_LOADING_HOURS,
   TRAILER_REQUIRED_CERT,
 } from '../data/economy';
 import { TRAILER_MODEL_MAP, TRUCK_MODEL_MAP } from '../data/fleet';
@@ -106,6 +108,9 @@ export function startFreelanceJob(state: GameState, jobId: string): ActionResult
     reward: job.freelancerReward,
     fuelCostPerKm: 0,
     maintenanceCostPerKm: 0,
+    tollCostPerKm: 0,
+    driverBonus: 0,
+    loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType],
     cargoName: job.cargoName,
   };
 
@@ -199,13 +204,19 @@ export function buyTruck(state: GameState, modelId: string, deliveryCityId: stri
   return { ok: true, createdId: id };
 }
 
-export function buyTrailer(state: GameState, type: TrailerType, deliveryCityId: string): ActionResult {
+export function buyTrailer(
+  state: GameState,
+  type: TrailerType,
+  deliveryCityId: string,
+  used = false
+): ActionResult {
   const model = TRAILER_MODEL_MAP[type];
   if (!model) return { ok: false, error: 'invalid_trailer_type' };
   if (!state.branches[deliveryCityId]) return { ok: false, error: 'no_branch_in_city' };
-  if (state.money < model.price) return { ok: false, error: 'insufficient_funds' };
+  const cost = used && model.usedPrice ? model.usedPrice : model.price;
+  if (state.money < cost) return { ok: false, error: 'insufficient_funds' };
 
-  state.money -= model.price;
+  state.money -= cost;
   const id = nextId(state, 'trl');
   state.trailers[id] = {
     id,
@@ -375,6 +386,9 @@ export function dispatchCargoJob(state: GameState, truckId: string, jobId: strin
     reward: Math.round(job.grossReward * getHubBonusMultiplier(state, job.originCityId, job.destCityId)),
     fuelCostPerKm,
     maintenanceCostPerKm,
+    tollCostPerKm: (route.highwayDistanceKm * ECONOMY.highwayTollPerKm) / Math.max(1, route.totalDistanceKm),
+    driverBonus: driver.isPlayer ? 0 : calculateDriverTripBonus(route.totalDistanceKm),
+    loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType],
     cargoName: job.cargoName,
   };
 
@@ -440,6 +454,9 @@ export function dispatchTractorOnlyJob(state: GameState, truckId: string, jobId:
     reward: Math.round(job.tractorOnlyReward * getHubBonusMultiplier(state, job.originCityId, job.destCityId)),
     fuelCostPerKm,
     maintenanceCostPerKm,
+    tollCostPerKm: (route.highwayDistanceKm * ECONOMY.highwayTollPerKm) / Math.max(1, route.totalDistanceKm),
+    driverBonus: driver.isPlayer ? 0 : calculateDriverTripBonus(route.totalDistanceKm),
+    loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType],
     cargoName: job.cargoName,
   };
 
@@ -558,6 +575,9 @@ export function dispatchContractTrip(
     reward: Math.round(contract.rewardPerTrip * getHubBonusMultiplier(state, contract.originCityId, contract.destCityId)),
     fuelCostPerKm,
     maintenanceCostPerKm,
+    tollCostPerKm: (route.highwayDistanceKm * ECONOMY.highwayTollPerKm) / Math.max(1, route.totalDistanceKm),
+    driverBonus: driver.isPlayer ? 0 : calculateDriverTripBonus(route.totalDistanceKm),
+    loadingHoursRemaining: TRAILER_LOADING_HOURS[contract.trailerType],
     cargoName: `[Kontrat] ${contract.cargoName}`,
   };
 
@@ -608,6 +628,9 @@ export function dispatchDeadhead(state: GameState, truckId: string, destCityId: 
     reward: 0,
     fuelCostPerKm,
     maintenanceCostPerKm: ECONOMY.maintenanceCostPerKm * 0.7 * discount,
+    tollCostPerKm: (route.highwayDistanceKm * ECONOMY.highwayTollPerKm) / Math.max(1, route.totalDistanceKm),
+    driverBonus: 0,
+    loadingHoursRemaining: 0,
     cargoName: 'Boş Nakil',
   };
 
@@ -656,6 +679,9 @@ export function transferDriver(state: GameState, driverId: string, destCityId: s
     reward: 0,
     fuelCostPerKm: 0,
     maintenanceCostPerKm: 0,
+    tollCostPerKm: 0,
+    driverBonus: 0,
+    loadingHoursRemaining: 0,
     cargoName: 'Otobüs Transferi',
   };
 
@@ -672,6 +698,7 @@ export function takeLoan(state: GameState, packageId: LoanPackageId): ActionResu
     return { ok: false, error: 'max_loans_reached' };
   }
   if (state.creditScore < pkg.minCreditScore) return { ok: false, error: 'low_credit_score' };
+  if (state.reputation < pkg.minReputation) return { ok: false, error: 'low_reputation' };
 
   const totalInterest = Math.round(pkg.principal * pkg.annualInterestRate * (pkg.termMonths / 12));
   const totalRepayment = pkg.principal + totalInterest;
@@ -915,6 +942,9 @@ export function dispatchTenderTrip(
     reward: Math.round(tender.rewardPerTrip * hubMul),
     fuelCostPerKm,
     maintenanceCostPerKm,
+    tollCostPerKm: (route.highwayDistanceKm * ECONOMY.highwayTollPerKm) / Math.max(1, route.totalDistanceKm),
+    driverBonus: driver.isPlayer ? 0 : calculateDriverTripBonus(route.totalDistanceKm),
+    loadingHoursRemaining: TRAILER_LOADING_HOURS[tender.trailerType],
     cargoName: `[İhale] ${tender.cargoName}`,
   };
 

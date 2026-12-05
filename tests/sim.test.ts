@@ -14,6 +14,7 @@ import {
   enterTender,
   foundCompany,
   hireBranchManager,
+  hireDriver,
   transferDriver,
   getBranchCapacity,
   payOverdueLoanInstallment,
@@ -47,7 +48,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
   it('ADR belgesi olmayan şoför tanker yükünü taşıyamaz, eğitim alınca taşıyabilir (M5)', () => {
     const state = createInitialState(55);
-    state.money = 500000;
+    state.money = 12000000;
     foundCompany(state, 'Anadolu A.Ş.', 'kocaeli');
     state.drivers['player'].cityId = 'kocaeli';
 
@@ -76,7 +77,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
   it('takograf 9 saat sürüşten sonra zorunlu dinlenmeye girer (M5)', () => {
     const state = createInitialState(66);
-    state.money = 500000;
+    state.money = 12000000;
     foundCompany(state, 'Anadolu A.Ş.', 'istanbul');
     state.drivers['player'].cityId = 'istanbul';
     const trk = buyTruck(state, 'anadolu_1840', 'istanbul');
@@ -99,13 +100,13 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     };
 
     expect(dispatchCargoJob(state, trk.createdId!, 'long_job').ok).toBe(true);
-    stepSimulation(state, 9.5);
+    stepSimulation(state, 14);
     expect(state.drivers['player'].restHoursRemaining).toBeGreaterThan(0);
   });
 
   it('düzenli kontrat imzalanıp tamamlanınca prim ve itibar verir (M5)', () => {
     const state = createInitialState(77);
-    state.money = 500000;
+    state.money = 12000000;
     foundCompany(state, 'Anadolu A.Ş.', 'amasya');
     const trk = buyTruck(state, 'anadolu_1840', 'amasya');
     const trl = buyTrailer(state, 'curtainsider', 'amasya');
@@ -134,7 +135,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     const cntId = acc.createdId!;
 
     expect(dispatchContractTrip(state, trk.createdId!, cntId).ok).toBe(true);
-    stepSimulation(state, 10);
+    stepSimulation(state, 16);
     expect(state.activeContracts[cntId]).toBeUndefined();
     expect(state.stats.completedContracts).toBe(1);
     expect(state.reputation).toBeGreaterThanOrEqual(8);
@@ -142,7 +143,8 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
   it('garaj kapasitesi, banka kredisi, kritik uyarı ve v4 kayıt göçü çalışır', () => {
     const state = createInitialState(10);
-    state.money = 1000000;
+    state.money = 25000000;
+    state.reputation = 10;
     foundCompany(state, 'Test A.Ş.', 'amasya');
     expect(getBranchCapacity(state, 'amasya')).toBe(3);
     expect(upgradeBranchGarage(state, 'amasya').ok).toBe(true);
@@ -156,12 +158,12 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     expect(computeLiveAlerts(state).some((a) => a.id === 'crit_negative_cash')).toBe(true);
 
     const restored = deserializeState(serializeState(state));
-    expect(restored.saveVersion).toBe(7);
+    expect(restored.saveVersion).toBe(8);
   });
 
   it('dorsesiz (müşteri dorseli) çekici işi alınabilir ve tamamlanabilir (M5.5)', () => {
     const state = createInitialState(88);
-    state.money = 500000;
+    state.money = 12000000;
     foundCompany(state, 'Anadolu A.Ş.', 'amasya');
     const trk = buyTruck(state, 'anadolu_1840', 'amasya');
     assignDriver(state, trk.createdId!, 'player');
@@ -181,7 +183,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
     const res = dispatchTractorOnlyJob(state, trk.createdId!, 'tractor_job');
     expect(res.ok).toBe(true);
-    stepSimulation(state, 10);
+    stepSimulation(state, 16);
     expect(state.trucks[trk.createdId!].cityId).toBe('samsun');
     expect(state.stats.completedJobs).toBe(1);
   });
@@ -198,7 +200,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
   it('şube müdürü Sv.2+ garaja atanabilir ve bağlı boş aracı otomatik sefere çıkarır (M6)', () => {
     const state = createInitialState(101);
-    state.money = 1000000;
+    state.money = 25000000;
     foundCompany(state, 'Oto Lojistik', 'amasya');
 
     // Sv.1'de müdür atanamaz
@@ -220,7 +222,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
   it('büyük ihale kazanılıp sefer yapılabilir ve pazar payı sıralaması hesaplanır (M6)', () => {
     const state = createInitialState(102);
-    state.money = 1500000;
+    state.money = 25000000;
     state.reputation = 30;
     foundCompany(state, 'Lider Lojistik', 'bursa');
     state.drivers['player'].cityId = 'bursa';
@@ -237,7 +239,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     const tndId = enter.createdId!;
 
     expect(dispatchTenderTrip(state, trk1.createdId!, tndId).ok).toBe(true);
-    stepSimulation(state, 10);
+    stepSimulation(state, 16);
     expect(state.activeTenders[tndId].completedTrips).toBe(1);
 
     const mkt = computeMarketShare(state);
@@ -248,7 +250,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
   it('kariyer başarımları otomatik kilidi açar (M7)', () => {
     const state = createInitialState(107);
-    state.money = 1200000;
+    state.money = 15000000;
     foundCompany(state, 'Başarım A.Ş.', 'amasya');
     upgradeBranchGarage(state, 'amasya');
     hireBranchManager(state, 'amasya');
@@ -261,7 +263,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
   it('şube müdürü atandığında runBranchManagers anında boş aracı sefere çıkarır (M7 fix)', () => {
     const state = createInitialState(108);
-    state.money = 1000000;
+    state.money = 25000000;
     foundCompany(state, 'Anında Oto A.Ş.', 'amasya');
     upgradeBranchGarage(state, 'amasya');
     const trk = buyTruck(state, 'anadolu_1840', 'amasya');
@@ -276,6 +278,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
   it('geciken kredi taksidi bakiye yeterli olunca manuel ödenebilir (v1.1.0)', () => {
     const state = createInitialState(110);
+    state.reputation = 10;
     const res = takeLoan(state, 'small_business');
     expect(res.ok).toBe(true);
     const loanId = res.createdId!;
@@ -286,7 +289,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     expect(state.loans[loanId].missedPayments).toBeGreaterThanOrEqual(1);
 
     // Bakiye ekle ve geciken taksidi manuel öde
-    state.money = 50000;
+    state.money = 200000;
     const payRes = payOverdueLoanInstallment(state, loanId);
     expect(payRes.ok).toBe(true);
     expect(state.loans[loanId].missedPayments).toBe(0);
@@ -294,7 +297,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
   it('şube müdürü uygun dorseli tırı spot iş yerine aktif kontrat çıkış şehrine yönlendirir (v1.1.0)', () => {
     const state = createInitialState(111);
-    state.money = 1000000;
+    state.money = 25000000;
     foundCompany(state, 'Kontrat Öncelik A.Ş.', 'amasya');
     upgradeBranchGarage(state, 'amasya');
     hireBranchManager(state, 'amasya');
@@ -352,5 +355,54 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     stepSimulation(state, 30);
     expect(state.activeContracts['cnt_fail']).toBeUndefined();
     expect(state.reputation).toBeLessThan(20);
+  });
+
+  it('test modu 5.000.000 ₺ ile, normal kariyer 150.000 ₺ ile başlar (v1.2.0)', () => {
+    const career = createInitialState(120, 'career');
+    const testMode = createInitialState(120, 'test');
+    expect(career.money).toBe(150000);
+    expect(career.gameMode).toBe('career');
+    expect(testMode.money).toBe(5000000);
+    expect(testMode.gameMode).toBe('test');
+  });
+
+  it('işçi şoföre sefer tamamlanınca mesafeye oranlı 2.000-4.000 ₺ prim ödenir ve yükleme süresi işler (v1.2.0)', () => {
+    const state = createInitialState(121, 'test');
+    state.money = 15000000;
+    foundCompany(state, 'Prim Test A.Ş.', 'amasya');
+    const trk = buyTruck(state, 'anadolu_1840_used', 'amasya');
+    const trl = buyTrailer(state, 'curtainsider', 'amasya', true);
+    const drv = hireDriver(state, 'amasya');
+    attachTrailer(state, trk.createdId!, trl.createdId!);
+    assignDriver(state, trk.createdId!, drv.createdId!);
+
+    state.marketJobs['bonus_job'] = {
+      id: 'bonus_job',
+      originCityId: 'amasya',
+      destCityId: 'samsun',
+      cargoName: 'Prim Test Yükü',
+      trailerType: 'curtainsider',
+      distanceKm: 130,
+      grossReward: 8000,
+      tractorOnlyReward: 6500,
+      freelancerReward: 2000,
+      expiresAtHour: 100,
+    };
+
+    const res = dispatchCargoJob(state, trk.createdId!, 'bonus_job');
+    expect(res.ok).toBe(true);
+    const trip = state.activeTrips[res.createdId!];
+    expect(trip.loadingHoursRemaining).toBeGreaterThan(0);
+    expect(trip.driverBonus).toBeGreaterThanOrEqual(2000);
+    expect(trip.driverBonus).toBeLessThanOrEqual(4000);
+
+    // 1 saat sonra hala yüklemede olduğu için traveledKm 0 olmalı
+    stepSimulation(state, 1);
+    expect(state.activeTrips[res.createdId!].traveledKm).toBe(0);
+
+    // 16 saat sonra sefer tamamlanmış ve şoför primi maaş/prim giderine yazılmış olmalı
+    stepSimulation(state, 16);
+    expect(state.stats.completedJobs).toBe(1);
+    expect(state.stats.totalSalaryCost).toBeGreaterThanOrEqual(2000);
   });
 });

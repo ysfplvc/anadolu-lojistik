@@ -10,9 +10,9 @@ export interface GarageLevelDef {
 }
 
 export const GARAGE_LEVELS: Record<GarageLevel, GarageLevelDef> = {
-  1: { level: 1, name: 'Küçük Garaj', capacity: 3, discountRate: 0, upgradeCost: 0, monthlyUpkeep: 14000 },
-  2: { level: 2, name: 'Bölge Terminali', capacity: 6, discountRate: 0.10, upgradeCost: 140000, monthlyUpkeep: 24000 },
-  3: { level: 3, name: 'Lojistik Üssü', capacity: 12, discountRate: 0.20, upgradeCost: 260000, monthlyUpkeep: 42000 },
+  1: { level: 1, name: 'Küçük Garaj', capacity: 3, discountRate: 0, upgradeCost: 0, monthlyUpkeep: 18000 },
+  2: { level: 2, name: 'Bölge Terminali', capacity: 6, discountRate: 0.10, upgradeCost: 650000, monthlyUpkeep: 38000 },
+  3: { level: 3, name: 'Lojistik Üssü', capacity: 12, discountRate: 0.20, upgradeCost: 1400000, monthlyUpkeep: 75000 },
 };
 
 export interface LoanPackageDef {
@@ -22,35 +22,39 @@ export interface LoanPackageDef {
   termMonths: number;
   annualInterestRate: number;
   minCreditScore: number;
+  minReputation: number;
   requiresCompany: boolean;
 }
 
 export const LOAN_PACKAGES: readonly LoanPackageDef[] = [
   {
     id: 'small_business',
-    name: 'Küçük İşletme Kredisi',
-    principal: 150000,
-    termMonths: 12,
+    name: 'Esnaf / İlk Çekici Kredisi',
+    principal: 1500000,
+    termMonths: 30,
     annualInterestRate: 0.24,
-    minCreditScore: 45,
+    minCreditScore: 55,
+    minReputation: 6,
     requiresCompany: false,
   },
   {
     id: 'fleet_expansion',
     name: 'Filo Genişletme Kredisi',
-    principal: 350000,
-    termMonths: 18,
+    principal: 3500000,
+    termMonths: 36,
     annualInterestRate: 0.22,
-    minCreditScore: 60,
+    minCreditScore: 65,
+    minReputation: 20,
     requiresCompany: true,
   },
   {
     id: 'logistics_investment',
     name: 'Lojistik Yatırım Kredisi',
-    principal: 750000,
-    termMonths: 24,
+    principal: 6500000,
+    termMonths: 48,
     annualInterestRate: 0.20,
-    minCreditScore: 72,
+    minCreditScore: 75,
+    minReputation: 45,
     requiresCompany: true,
   },
 ] as const;
@@ -68,10 +72,10 @@ export interface DriverCertDef {
 }
 
 export const DRIVER_CERTS: readonly DriverCertDef[] = [
-  { id: 'reefer', name: 'Soğuk Zincir (Frigo)', shortLabel: 'Frigo', trainingCost: 12000, description: 'Frigorifik dorse ile gıda/ilaç taşımacılığı' },
-  { id: 'adr', name: 'ADR Tehlikeli Madde', shortLabel: 'ADR', trainingCost: 18000, description: 'Tanker/ADR yükleri için zorunlu belge' },
-  { id: 'heavy', name: 'Ağır Nakliye Belgesi', shortLabel: 'Ağır', trainingCost: 22000, description: 'Lowbed ile iş makinesi ve ağır yük' },
-  { id: 'eco', name: 'Ekonomik Sürüş', shortLabel: 'Eko', trainingCost: 15000, description: 'Yakıt tüketimini %8 azaltır' },
+  { id: 'reefer', name: 'Soğuk Zincir (Frigo)', shortLabel: 'Frigo', trainingCost: 18000, description: 'Frigorifik dorse ile gıda/ilaç taşımacılığı' },
+  { id: 'adr', name: 'ADR Tehlikeli Madde', shortLabel: 'ADR', trainingCost: 26000, description: 'Tanker/ADR yükleri için zorunlu belge' },
+  { id: 'heavy', name: 'Ağır Nakliye Belgesi', shortLabel: 'Ağır', trainingCost: 32000, description: 'Lowbed ile iş makinesi ve ağır yük' },
+  { id: 'eco', name: 'Ekonomik Sürüş', shortLabel: 'Eko', trainingCost: 22000, description: 'Yakıt tüketimini %8 azaltır' },
 ] as const;
 
 export const DRIVER_CERT_MAP: Record<DriverCert, DriverCertDef> = Object.fromEntries(
@@ -82,6 +86,14 @@ export const TRAILER_REQUIRED_CERT: Partial<Record<TrailerType, DriverCert>> = {
   reefer: 'reefer',
   tanker: 'adr',
   lowbed: 'heavy',
+};
+
+export const TRAILER_LOADING_HOURS: Record<TrailerType, number> = {
+  curtainsider: 3.5,
+  tipper: 3.0,
+  reefer: 4.0,
+  tanker: 4.5,
+  lowbed: 5.5,
 };
 
 export const CONTRACT_CLIENTS: readonly string[] = [
@@ -96,42 +108,57 @@ export const CONTRACT_CLIENTS: readonly string[] = [
 ];
 
 export const ECONOMY = {
-  startingMoney: 200000,
+  startingMoney: 150000,
+  testModeStartingMoney: 5000000,
+  testModeStartingReputation: 25,
   startingCityId: 'amasya',
   startingCreditScore: 65,
   maxActiveLoans: 3,
-  freelancerCommissionRate: 0.36,
-  tractorOnlyCommissionRate: 0.78,
-  baseFuelPricePerLiter: 44,
-  minFuelPricePerLiter: 38,
-  maxFuelPricePerLiter: 56,
-  baseRatePerKm: 23,
+  freelancerCommissionRate: 0.24,
+  tractorOnlyCommissionRate: 0.82,
+  baseFuelPricePerLiter: 56,
+  minFuelPricePerLiter: 48,
+  maxFuelPricePerLiter: 66,
+  baseRatePerKm: 41,
   deadheadFuelFactor: 0.82,
   ecoFuelSavingsRate: 0.08,
   tachographMaxDriveHours: 9,
   tachographRestHours: 7,
-  driverTransferCostBase: 1200,
-  driverTransferCostPerKm: 1.8,
+  driverTransferCostBase: 1400,
+  driverTransferCostPerKm: 2.2,
   driverTransferSpeedKmh: 75,
   hiredDriverBaseSalary: 28000,
-  hiredDriverSignOnFee: 10000,
-  branchOpenCost: 90000,
-  parkingDailyFee: 450,
-  maintenanceCostPerKm: 2.6,
+  hiredDriverSignOnFee: 15000,
+  driverTripBonusMin: 2000,
+  driverTripBonusMax: 4000,
+  truckMonthlyFixedCost: 28000,
+  highwayTollPerKm: 1.6,
+  branchOpenCost: 350000,
+  parkingDailyFee: 750,
+  maintenanceCostPerKm: 5.4,
   maxMarketJobs: 340,
   jobExpiryHours: 48,
   maxContractOffers: 6,
   maxActiveContracts: 4,
   maxActiveTenders: 2,
-  branchManagerSignOnFee: 25000,
-  branchManagerMonthlySalary: 45000,
+  branchManagerSignOnFee: 75000,
+  branchManagerMonthlySalary: 95000,
   hubBonusRate: 0.12,
 } as const;
 
+/**
+ * Şoför sefer primi (2.000 ₺ - 4.000 ₺ arası, mesafeye oranlı).
+ */
+export function calculateDriverTripBonus(distanceKm: number): number {
+  const ratio = Math.max(0, Math.min(1, (distanceKm - 200) / 1000));
+  const raw = ECONOMY.driverTripBonusMin + ratio * (ECONOMY.driverTripBonusMax - ECONOMY.driverTripBonusMin);
+  return Math.round(raw / 50) * 50;
+}
+
 export const SEASON_MULTIPLIERS: Record<Season, { speed: number; reeferDemand: number; tipperDemand: number }> = {
   spring: { speed: 1.0, reeferDemand: 1.0, tipperDemand: 1.1 },
-  summer: { speed: 1.0, reeferDemand: 1.35, tipperDemand: 1.0 },
-  autumn: { speed: 0.96, reeferDemand: 1.05, tipperDemand: 1.25 },
+  summer: { speed: 1.0, reeferDemand: 1.20, tipperDemand: 1.0 },
+  autumn: { speed: 0.96, reeferDemand: 1.05, tipperDemand: 1.15 },
   winter: { speed: 0.86, reeferDemand: 0.95, tipperDemand: 0.9 },
 };
 

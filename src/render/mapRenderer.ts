@@ -916,6 +916,13 @@ export class TurkeyMapRenderer {
           ctx.stroke();
           ctx.fillStyle = '#fbbf24';
           ctx.fillRect(2.5, -3.5, 2, 7);
+        } else if (modelId === 'anadolu_1840_used') {
+          // Anadolu 1840 (2. El): mat kiremit/kahverengi eski kasa kabin
+          ctx.fillStyle = '#b45309';
+          ctx.beginPath();
+          ctx.roundRect(1.5, -3.9, 7, 7.8, 1.5);
+          ctx.fill();
+          ctx.stroke();
         } else if (modelId === 'anadolu_1840') {
           // Anadolu 1840: klasik kehribar/turuncu kompakt kabin
           ctx.fillStyle = '#f59e0b';

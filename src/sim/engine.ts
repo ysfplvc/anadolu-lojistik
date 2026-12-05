@@ -7,7 +7,7 @@ import { computeLiveAlerts, pushNotification } from './analytics';
 import { findRoute } from './routing';
 import { refreshMarket } from './market';
 import { nextRandom, pickOne } from './rng';
-import type { ActiveTrip, GameState, Season } from './types';
+import type { ActiveTrip, GameMode, GameState, Season } from './types';
 
 export function monthToSeason(month: number): Season {
   if (month >= 3 && month <= 5) return 'spring';
@@ -16,9 +16,10 @@ export function monthToSeason(month: number): Season {
   return 'winter';
 }
 
-export function createInitialState(seed = 2026): GameState {
+export function createInitialState(seed = 2026, mode: GameMode = 'career'): GameState {
   const state: GameState = {
-    saveVersion: 7,
+    saveVersion: 8,
+    gameMode: mode,
     seed,
     rngState: seed,
     nextEntitySeq: 0,
@@ -34,8 +35,8 @@ export function createInitialState(seed = 2026): GameState {
     careerStage: 'freelancer',
     companyName: null,
     hqCityId: null,
-    money: ECONOMY.startingMoney,
-    reputation: 0,
+    money: mode === 'test' ? ECONOMY.testModeStartingMoney : ECONOMY.startingMoney,
+    reputation: mode === 'test' ? ECONOMY.testModeStartingReputation : 0,
     creditScore: ECONOMY.startingCreditScore,
     fuelPricePerLiter: ECONOMY.baseFuelPricePerLiter,
     fuelTrend: 'stable',
@@ -81,6 +82,7 @@ export function createInitialState(seed = 2026): GameState {
       totalFuelCost: 0,
       totalSalaryCost: 0,
       totalUpkeepCost: 0,
+      totalTollCost: 0,
       totalLoanInterestPaid: 0,
       totalDeadheadKm: 0,
       totalCargoKm: 0,
@@ -471,6 +473,13 @@ function processMonthlyCostsAndSnapshot(state: GameState, closedYear: number, cl
       state.currentMonthExpenses += ECONOMY.branchManagerMonthlySalary;
     }
   }
+  const truckFixedTotal = Object.keys(state.trucks).length * ECONOMY.truckMonthlyFixedCost;
+  if (truckFixedTotal > 0) {
+    state.money -= truckFixedTotal;
+    state.stats.totalUpkeepCost += truckFixedTotal;
+    state.currentMonthExpenses += truckFixedTotal;
+  }
+
   updateRivalsMonthly(state);
 
   const finishedLoanIds: string[] = [];
@@ -544,8 +553,17 @@ function advanceTrips(state: GameState, deltaHours: number): void {
   for (const trip of Object.values(state.activeTrips)) {
     const driver = state.drivers[trip.driverId];
 
+    // v1.2.0: Yükleme / boşaltma süresi beklemesi
+    let remainingDelta = deltaHours;
+    if (trip.loadingHoursRemaining > 0) {
+      const used = Math.min(trip.loadingHoursRemaining, remainingDelta);
+      trip.loadingHoursRemaining -= used;
+      remainingDelta -= used;
+      if (remainingDelta <= 0.0001) continue;
+    }
+
     // M5: Takograf zorunlu dinlenme (transfer hariç)
-    let activeDriveHours = deltaHours;
+    let activeDriveHours = remainingDelta;
     if (driver && trip.kind !== 'driver_transfer') {
       if (driver.restHoursRemaining > 0) {
         const restUsed = Math.min(driver.restHoursRemaining, activeDriveHours);
@@ -584,10 +602,12 @@ function advanceTrips(state: GameState, deltaHours: number): void {
         truck.km += stepKm;
         const fuelCost = stepKm * trip.fuelCostPerKm;
         const maintCost = stepKm * trip.maintenanceCostPerKm;
-        state.money -= fuelCost + maintCost;
+        const tollCost = stepKm * trip.tollCostPerKm;
+        state.money -= fuelCost + maintCost + tollCost;
         state.stats.totalFuelCost += fuelCost;
         state.stats.totalUpkeepCost += maintCost;
-        state.currentMonthExpenses += fuelCost + maintCost;
+        state.stats.totalTollCost += tollCost;
+        state.currentMonthExpenses += fuelCost + maintCost + tollCost;
       }
     }
 
@@ -647,6 +667,13 @@ function advanceTrips(state: GameState, deltaHours: number): void {
       state.stats.completedJobs += 1;
       state.reputation += trip.kind === 'company_cargo' || trip.kind === 'tractor_only' ? 2 : 1;
       state.playerMarketScore += trip.kind === 'company_cargo' ? 2.5 : trip.kind === 'tractor_only' ? 1.8 : 0.8;
+
+      // v1.2.0: İşçi şoföre mesafeye oranlı sefer primi (2.000 - 4.000 ₺)
+      if (trip.driverBonus > 0 && driver && !driver.isPlayer) {
+        state.money -= trip.driverBonus;
+        state.stats.totalSalaryCost += trip.driverBonus;
+        state.currentMonthExpenses += trip.driverBonus;
+      }
     }
 
     delete state.activeTrips[id];

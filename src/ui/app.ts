@@ -226,7 +226,7 @@ export function mountApp(root: HTMLElement): void {
     statusBar.innerHTML = `
       <div class="row" style="font-size: 12px; color: var(--text-muted); margin-bottom: 5px;">
         <span><strong>${dateStr}</strong></span>
-        <span>${state.companyName ?? 'Serbest Şoför'}</span>
+        <span>${state.gameMode === 'test' ? '🧪 Test • ' : ''}${state.companyName ?? 'Serbest Şoför'}</span>
       </div>
       <div class="chip-bar">
         <button class="chip ${moneyClass}" data-jump-tab="finance">💰 ${Math.round(state.money).toLocaleString('tr-TR')} ₺</button>
@@ -344,6 +344,10 @@ export function mountApp(root: HTMLElement): void {
             : tr.kind === 'freelance' && tr.trailerType
               ? `Firma Dorsesi: ${TRAILER_MODEL_MAP[tr.trailerType].name}`
               : '';
+        const loadTag =
+          tr.loadingHoursRemaining > 0
+            ? ` • 📦 Yükleniyor (${tr.loadingHoursRemaining.toFixed(1)}s)`
+            : '';
         const restTag =
           drv && drv.restHoursRemaining > 0 && tr.kind !== 'driver_transfer'
             ? ` • 😴 Mola (${Math.ceil(drv.restHoursRemaining)}s)`
@@ -360,7 +364,7 @@ export function mountApp(root: HTMLElement): void {
             </div>
             <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">
               Yük: ${tr.cargoName}${tr.reward > 0 ? ` • Gelir: ${tr.reward.toLocaleString('tr-TR')} ₺` : ''}<br/>
-              Şoför: ${drv?.name ?? '-'}${restTag}<br/>
+              Şoför: ${drv?.name ?? '-'}${loadTag}${restTag}${tr.driverBonus > 0 ? ` • Prim: ${tr.driverBonus.toLocaleString('tr-TR')} ₺` : ''}<br/>
               ${trkLabel}${trlLabel ? ` • ${trlLabel}` : ''}
             </div>
             <div style="height: 5px; background: var(--border-color); border-radius: 3px; margin-top: 6px; overflow:hidden;">
@@ -989,10 +993,16 @@ export function mountApp(root: HTMLElement): void {
             `
           ).join('')}
           <hr style="border:none; border-top:1px solid var(--border-color); margin:4px 0;" />
+          <div class="row" style="font-size:12px;">
+            <span>Tenteli Dorse (2. El • x1.0)</span>
+            <button class="btn" data-buy-trailer-used="curtainsider" ${state.money < (TRAILER_MODEL_MAP['curtainsider'].usedPrice ?? 750000) ? 'disabled' : ''}>
+              ${(TRAILER_MODEL_MAP['curtainsider'].usedPrice ?? 750000).toLocaleString('tr-TR')} ₺
+            </button>
+          </div>
           ${TRAILER_MODELS.map(
             (m) => `
               <div class="row" style="font-size:12px;">
-                <span>${m.name} (x${m.rateMultiplier})</span>
+                <span>${m.name} (Sıfır • x${m.rateMultiplier})</span>
                 <button class="btn" data-buy-trailer="${m.type}" ${state.money < m.price ? 'disabled' : ''}>
                   ${m.price.toLocaleString('tr-TR')} ₺
                 </button>
@@ -1001,7 +1011,7 @@ export function mountApp(root: HTMLElement): void {
           ).join('')}
           <hr style="border:none; border-top:1px solid var(--border-color); margin:4px 0;" />
           <div class="row" style="font-size:12px;">
-            <span>Yeni Şoför (Maaş: ${ECONOMY.hiredDriverBaseSalary.toLocaleString('tr-TR')} ₺/ay)</span>
+            <span>Yeni Şoför (${ECONOMY.hiredDriverBaseSalary.toLocaleString('tr-TR')} ₺/ay + 2-4K prim)</span>
             <button class="btn primary" data-hire-driver="1" ${state.money < ECONOMY.hiredDriverSignOnFee ? 'disabled' : ''}>
               ${ECONOMY.hiredDriverSignOnFee.toLocaleString('tr-TR')} ₺
             </button>
@@ -1202,8 +1212,9 @@ export function mountApp(root: HTMLElement): void {
       const offersHtml = LOAN_PACKAGES.map((pkg) => {
         const lockedByCompany = pkg.requiresCompany && !state.companyName;
         const lockedByScore = state.creditScore < pkg.minCreditScore;
+        const lockedByRep = state.reputation < pkg.minReputation;
         const lockedByMax = activeLoans.length >= ECONOMY.maxActiveLoans;
-        const disabled = lockedByCompany || lockedByScore || lockedByMax;
+        const disabled = lockedByCompany || lockedByScore || lockedByRep || lockedByMax;
         const totalRepay = Math.round(pkg.principal * (1 + pkg.annualInterestRate * (pkg.termMonths / 12)));
         const monthly = Math.ceil(totalRepay / pkg.termMonths);
 
@@ -1217,7 +1228,7 @@ export function mountApp(root: HTMLElement): void {
               Vade: ${pkg.termMonths} ay • Faiz: %${Math.round(pkg.annualInterestRate * 100)} • Taksit: ${monthly.toLocaleString('tr-TR')} ₺/ay
             </div>
             <div class="row" style="font-size:11.5px; color:var(--text-muted);">
-              <span>Min. Not: ${pkg.minCreditScore} ${pkg.requiresCompany ? '• Şirket Gerekli' : ''}</span>
+              <span>Not: ${pkg.minCreditScore} • İtibar: ${pkg.minReputation}${pkg.requiresCompany ? ' • Şirket' : ''}</span>
               <button class="btn primary" data-take-loan="${pkg.id}" ${disabled ? 'disabled' : ''}>Kredi Çek</button>
             </div>
           </div>
@@ -1270,7 +1281,7 @@ export function mountApp(root: HTMLElement): void {
         </div>
         <div style="font-size:12px; color:var(--text-muted); margin-top:8px; line-height:1.45;">
           • ${runwayText}<br/>
-          • Sabit gider dağılımı: Maaş ${fc.nextMonthSalaries.toLocaleString('tr-TR')} ₺, Şube ${fc.nextMonthBranchUpkeep.toLocaleString('tr-TR')} ₺, Kredi ${fc.nextMonthLoanPayments.toLocaleString('tr-TR')} ₺
+          • Sabit gider dağılımı: Maaş ${fc.nextMonthSalaries.toLocaleString('tr-TR')} ₺, Şube ${fc.nextMonthBranchUpkeep.toLocaleString('tr-TR')} ₺, Sigorta/MTV ${fc.nextMonthTruckFixed.toLocaleString('tr-TR')} ₺, Kredi ${fc.nextMonthLoanPayments.toLocaleString('tr-TR')} ₺
         </div>
       </div>
       ${renderRevenueExpenseChart(state.history, state.currentMonthRevenue, state.currentMonthExpenses)}
@@ -1376,7 +1387,8 @@ export function mountApp(root: HTMLElement): void {
       <div class="row" style="gap: 6px; flex-wrap: wrap;">
         <button class="btn" data-export-json="1">${t('exportBtn')}</button>
         <button class="btn" data-import-json="1">${t('importBtn')}</button>
-        <button class="btn" data-new-game="1">${t('newGameBtn')}</button>
+        <button class="btn primary" data-new-game="career">Yeni Kariyer (150K ₺)</button>
+        <button class="btn" data-new-game="test">🧪 Test Modu (5M ₺)</button>
       </div>
       <strong style="font-size: 13px; margin-top: 4px;">${t('saveSlotsManual')}</strong>
       ${manualRows}
@@ -1796,9 +1808,18 @@ export function mountApp(root: HTMLElement): void {
       return;
     }
 
+    if (el.dataset.buyTrailerUsed) {
+      const targetBranch = ensureDeliveryBranch();
+      const res = buyTrailer(state, el.dataset.buyTrailerUsed as TrailerType, targetBranch, true);
+      showToast(res.ok ? '2. El dorse garaja teslim edildi.' : `Hata: ${res.error}`);
+      renderHeader();
+      renderPanel();
+      return;
+    }
+
     if (el.dataset.buyTrailer) {
       const targetBranch = ensureDeliveryBranch();
-      const res = buyTrailer(state, el.dataset.buyTrailer as TrailerType, targetBranch);
+      const res = buyTrailer(state, el.dataset.buyTrailer as TrailerType, targetBranch, false);
       showToast(res.ok ? 'Yeni dorse garaja teslim edildi.' : `Hata: ${res.error}`);
       renderHeader();
       renderPanel();
@@ -1913,12 +1934,13 @@ export function mountApp(root: HTMLElement): void {
     }
 
     if (el.dataset.newGame) {
-      state = createInitialState(Date.now() % 100000);
+      const mode = el.dataset.newGame === 'test' ? 'test' : 'career';
+      state = createInitialState(Date.now() % 100000, mode);
       selectedCityId = state.drivers['player'].cityId;
       mapRenderer.setSelectedCity(selectedCityId);
       renderHeader();
       renderPanel();
-      showToast('Yeni oyun başlatıldı.');
+      showToast(mode === 'test' ? '🧪 Hızlı Test Modu başlatıldı (5.000.000 ₺).' : 'Yeni Kariyer başlatıldı (150.000 ₺).');
     }
   });
 

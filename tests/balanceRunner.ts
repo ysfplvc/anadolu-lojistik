@@ -8,6 +8,7 @@ import {
   buyTruck,
   dispatchCargoJob,
   dispatchDeadhead,
+  dispatchTractorOnlyJob,
   foundCompany,
   getBranchCapacity,
   getBranchTruckCount,
@@ -27,13 +28,17 @@ type BotStrategy = 'reasonable' | 'loan_aggressive' | 'bad_deadhead';
 function findNearestCityWithMatchingJob(
   state: GameState,
   fromCityId: string,
-  trailerType: TrailerType
+  trailerType: TrailerType | null,
+  driverCerts: readonly string[]
 ): string | null {
   let bestCityId: string | null = null;
   let bestDist = Infinity;
 
   for (const job of Object.values(state.marketJobs)) {
-    if (job.trailerType !== trailerType || job.originCityId === fromCityId) continue;
+    if (job.originCityId === fromCityId) continue;
+    if (trailerType && job.trailerType !== trailerType) continue;
+    const reqCert = TRAILER_REQUIRED_CERT[job.trailerType];
+    if (reqCert && !driverCerts.includes(reqCert)) continue;
     const route = findRoute(fromCityId, job.originCityId);
     if (route && route.totalDistanceKm < bestDist) {
       bestDist = route.totalDistanceKm;
@@ -58,29 +63,34 @@ function findFarthestMajorCity(fromCityId: string): string | null {
 }
 
 function runBot(strategy: BotStrategy, years: number, seed: number): GameState {
-  const state = createInitialState(seed);
+  const state = createInitialState(seed, 'career');
   state.autoPauseOnCritical = false;
   const totalHours = years * 12 * 30 * 24;
   const stepHours = 4;
-  const firstTruckCost = TRUCK_MODEL_MAP['anadolu_1840'].price + TRAILER_MODEL_MAP['curtainsider'].price;
+  const usedTruckPrice = TRUCK_MODEL_MAP['anadolu_1840_used'].price;
+  const usedTrailerPrice = TRAILER_MODEL_MAP['curtainsider'].usedPrice ?? 750000;
 
   for (let h = 0; h < totalHours; h += stepHours) {
     const player = state.drivers['player'];
 
-    if (strategy === 'loan_aggressive' && !state.companyName && Object.keys(state.loans).length === 0) {
-      takeLoan(state, 'small_business');
+    // İlk 2. el çekici için kredi kullan (yeterli itibar + peşinat birikince)
+    if (!state.companyName && Object.keys(state.loans).length === 0 && state.reputation >= 6) {
+      const targetDownPayment = strategy === 'loan_aggressive' ? 280000 : 420000;
+      if (state.money >= targetDownPayment) {
+        takeLoan(state, 'small_business');
+      }
     }
 
-    if (!state.companyName && !player.activeTripId && state.money >= firstTruckCost + 15000) {
+    // Şirketi kur ve ilk 2. el çekiciyi al (önce dorsesiz çalış!)
+    if (!state.companyName && !player.activeTripId && state.money >= usedTruckPrice + 80000) {
       foundCompany(state, 'Bot Lojistik', player.cityId);
-      const trk = buyTruck(state, 'anadolu_1840', player.cityId);
-      const trl = buyTrailer(state, 'curtainsider', player.cityId);
-      if (trk.createdId && trl.createdId) {
-        attachTrailer(state, trk.createdId, trl.createdId);
+      const trk = buyTruck(state, 'anadolu_1840_used', player.cityId);
+      if (trk.createdId) {
         assignDriver(state, trk.createdId, 'player');
       }
     }
 
+    // Serbest şoför dönemi
     if (!state.companyName && !player.activeTripId) {
       const jobsHere = Object.values(state.marketJobs)
         .filter((j) => j.originCityId === player.cityId)
@@ -88,9 +98,18 @@ function runBot(strategy: BotStrategy, years: number, seed: number): GameState {
       if (jobsHere.length > 0) startFreelanceJob(state, jobsHere[0].id);
     }
 
+    // Şirket dönemi büyüme kararları
     if ((strategy === 'reasonable' || strategy === 'loan_aggressive') && state.companyName && state.hqCityId) {
       const hq = state.hqCityId;
-      if (strategy === 'loan_aggressive' && Object.keys(state.loans).length < 2 && state.creditScore >= 60) {
+
+      // Dorsesiz tır varsa ve para biriktiyse 2. el tenteli dorse al
+      const nakedTruck = Object.values(state.trucks).find((t) => !t.trailerId && !t.activeTripId && t.cityId === hq);
+      if (nakedTruck && state.money >= usedTrailerPrice + 180000) {
+        const trl = buyTrailer(state, 'curtainsider', hq, true);
+        if (trl.createdId) attachTrailer(state, nakedTruck.id, trl.createdId);
+      }
+
+      if (strategy === 'loan_aggressive' && Object.keys(state.loans).length < 2 && state.creditScore >= 65 && state.reputation >= 20) {
         takeLoan(state, 'fleet_expansion');
       }
 
@@ -99,16 +118,15 @@ function runBot(strategy: BotStrategy, years: number, seed: number): GameState {
       }
 
       const truckCount = Object.keys(state.trucks).length;
-      const trailerType: TrailerType = truckCount % 2 === 0 ? 'curtainsider' : 'reefer';
-      const expandCost =
-        TRUCK_MODEL_MAP['toros_1848'].price +
-        TRAILER_MODEL_MAP[trailerType].price +
-        ECONOMY.hiredDriverSignOnFee +
-        75000;
+      const buyNew = truckCount >= 3;
+      const modelId = buyNew ? 'toros_1848' : 'anadolu_1840_used';
+      const trailerType: TrailerType = buyNew ? 'reefer' : 'curtainsider';
+      const trlCost = buyNew ? TRAILER_MODEL_MAP[trailerType].price : usedTrailerPrice;
+      const expandCost = TRUCK_MODEL_MAP[modelId].price + trlCost + ECONOMY.hiredDriverSignOnFee + 300000;
 
       if (truckCount < 6 && state.money >= expandCost && getBranchTruckCount(state, hq) < getBranchCapacity(state, hq)) {
-        const trk = buyTruck(state, 'toros_1848', hq);
-        const trl = buyTrailer(state, trailerType, hq);
+        const trk = buyTruck(state, modelId, hq);
+        const trl = buyTrailer(state, trailerType, hq, !buyNew);
         const drv = hireDriver(state, hq);
         if (trk.createdId && trl.createdId && drv.createdId) {
           const reqCert = TRAILER_REQUIRED_CERT[trailerType];
@@ -118,31 +136,24 @@ function runBot(strategy: BotStrategy, years: number, seed: number): GameState {
         }
       }
 
-      if (Object.keys(state.branches).length < 2 && state.money >= ECONOMY.branchOpenCost + 180000) {
+      if (Object.keys(state.branches).length < 2 && state.money >= ECONOMY.branchOpenCost + 500000) {
         const candidate = CITIES.find((c) => !state.branches[c.id] && c.economyWeight >= 4);
         if (candidate) openBranch(state, candidate.id);
       }
     }
 
     if (strategy === 'bad_deadhead' && state.companyName && state.hqCityId) {
-      if (Object.keys(state.loans).length === 0) {
-        takeLoan(state, 'small_business');
-      }
-      if (Object.keys(state.trucks).length < 2 && state.money >= 160000) {
-        const trk = buyTruck(state, 'anadolu_1840', state.hqCityId);
-        const trl = buyTrailer(state, 'curtainsider', state.hqCityId);
+      if (Object.keys(state.trucks).length < 2 && state.money >= usedTruckPrice + 100000) {
+        const trk = buyTruck(state, 'anadolu_1840_used', state.hqCityId);
         const drv = hireDriver(state, state.hqCityId);
-        if (trk.createdId && trl.createdId && drv.createdId) {
-          attachTrailer(state, trk.createdId, trl.createdId);
-          assignDriver(state, trk.createdId, drv.createdId);
-        }
+        if (trk.createdId && drv.createdId) assignDriver(state, trk.createdId, drv.createdId);
       }
     }
 
+    // Araçları sefere gönder
     for (const truck of Object.values(state.trucks)) {
-      if (truck.activeTripId || !truck.driverId || !truck.trailerId) continue;
-      const trailer = state.trailers[truck.trailerId];
-      if (!trailer) continue;
+      if (truck.activeTripId || !truck.driverId) continue;
+      const trailer = truck.trailerId ? state.trailers[truck.trailerId] : null;
 
       if (strategy === 'bad_deadhead') {
         const farCity = findFarthestMajorCity(truck.cityId);
@@ -152,17 +163,22 @@ function runBot(strategy: BotStrategy, years: number, seed: number): GameState {
         }
       }
 
+      const driver = state.drivers[truck.driverId];
       const matchingJobs = Object.values(state.marketJobs)
-        .filter((j) => j.originCityId === truck.cityId && j.trailerType === trailer.type)
+        .filter((j) => {
+          if (j.originCityId !== truck.cityId) return false;
+          if (trailer && j.trailerType !== trailer.type) return false;
+          const reqCert = TRAILER_REQUIRED_CERT[j.trailerType];
+          return !reqCert || Boolean(driver?.certifications.includes(reqCert));
+        })
         .sort((a, b) => b.grossReward / b.distanceKm - a.grossReward / a.distanceKm);
 
       if (matchingJobs.length > 0) {
-        dispatchCargoJob(state, truck.id, matchingJobs[0].id);
+        if (trailer) dispatchCargoJob(state, truck.id, matchingJobs[0].id);
+        else dispatchTractorOnlyJob(state, truck.id, matchingJobs[0].id);
       } else {
-        const nearestCity = findNearestCityWithMatchingJob(state, truck.cityId, trailer.type);
-        if (nearestCity) {
-          dispatchDeadhead(state, truck.id, nearestCity);
-        }
+        const nearestCity = findNearestCityWithMatchingJob(state, truck.cityId, trailer?.type ?? null, driver?.certifications ?? []);
+        if (nearestCity) dispatchDeadhead(state, truck.id, nearestCity);
       }
     }
 
@@ -182,6 +198,7 @@ function printReport(
     state.stats.totalFuelCost +
     state.stats.totalSalaryCost +
     state.stats.totalUpkeepCost +
+    state.stats.totalTollCost +
     state.stats.totalLoanInterestPaid;
   const margin =
     state.stats.totalRevenue > 0
@@ -193,7 +210,7 @@ function printReport(
       : 0;
 
   const marginOk = margin >= targetMargin[0] && margin <= targetMargin[1];
-  const deadheadOk = maxDeadhead === null ? deadheadRatio >= 45 : deadheadRatio <= maxDeadhead;
+  const deadheadOk = maxDeadhead === null ? deadheadRatio >= 40 : deadheadRatio <= maxDeadhead;
 
   console.log(`\n=== ${label} ===`);
   console.log(
@@ -207,6 +224,7 @@ function printReport(
   );
 }
 
-printReport('Makul Oyuncu (5 Yıl - M5)', runBot('reasonable', 5, 2026), [18, 38], 30);
-printReport('Krediyle Hızlı Büyüyen (5 Yıl - M5)', runBot('loan_aggressive', 5, 2026), [15, 38], 32);
-printReport('Kötü Planlayıcı / Aşırı Boş Dönüş (5 Yıl - M5)', runBot('bad_deadhead', 5, 2026), [-1000, 12], null);
+printReport('Makul Oyuncu — 2. Yıl Sonu (Hedef: Küçük Firma)', runBot('reasonable', 2, 2026), [14, 34], 28);
+printReport('Makul Oyuncu — 5. Yıl Sonu (v1.2.0)', runBot('reasonable', 5, 2026), [15, 34], 28);
+printReport('Krediyle Hızlı Büyüyen — 5 Yıl (v1.2.0)', runBot('loan_aggressive', 5, 2026), [14, 34], 30);
+printReport('Kötü Planlayıcı — 5 Yıl (v1.2.0)', runBot('bad_deadhead', 5, 2026), [-1000, 10], null);
