@@ -222,13 +222,13 @@ function checkContracts(state: GameState): void {
       state.money -= cnt.penaltyFee;
       state.stats.totalUpkeepCost += cnt.penaltyFee;
       state.currentMonthExpenses += cnt.penaltyFee;
-      state.reputation = Math.max(0, state.reputation - 5);
+      state.reputation = Math.max(0, state.reputation - 6);
       delete state.activeContracts[id];
       pushNotification(
         state,
         'critical',
         'Kontrat İhlali Cezası!',
-        `${cnt.clientName} kontratı zamanında tamamlanamadı (${cnt.completedTrips}/${cnt.requiredTrips}). ${cnt.penaltyFee.toLocaleString('tr-TR')} ₺ ceza kesildi.`
+        `${cnt.clientName} kontratı zamanında tamamlanamadı (${cnt.completedTrips}/${cnt.requiredTrips}). ${cnt.penaltyFee.toLocaleString('tr-TR')} ₺ ceza kesildi ve itibarın düştü.`
       );
     }
   }
@@ -259,14 +259,14 @@ function checkTenders(state: GameState): void {
       state.money -= tnd.penaltyFee;
       state.stats.totalUpkeepCost += tnd.penaltyFee;
       state.currentMonthExpenses += tnd.penaltyFee;
-      state.reputation = Math.max(0, state.reputation - 8);
+      state.reputation = Math.max(0, state.reputation - 12);
       state.playerMarketScore = Math.max(5, state.playerMarketScore - 25);
       delete state.activeTenders[id];
       pushNotification(
         state,
         'critical',
         'Büyük İhale İhlali!',
-        `${tnd.title} süresinde bitmedi (${tnd.completedTrips}/${tnd.requiredTrips}). ${tnd.penaltyFee.toLocaleString('tr-TR')} ₺ ceza kesildi.`
+        `${tnd.title} süresinde bitmedi (${tnd.completedTrips}/${tnd.requiredTrips}). ${tnd.penaltyFee.toLocaleString('tr-TR')} ₺ ceza kesildi ve itibarın düştü.`
       );
     }
   }
@@ -303,8 +303,9 @@ export function runBranchManagers(state: GameState): void {
       const trailer = truck.trailerId ? state.trailers[truck.trailerId] : null;
       let dispatched = false;
 
-      // 1. Öncelik (Kontrat/İhale Öncelikli modda): Bulunduğu şehirdeki ihale veya kontrat
+      // 1. ÖNCELİK: İhale & Kontrat (Önce bulunduğu şehirde, yoksa çıkış şehrine yönlendir!)
       if (branch.managerMode === 'contracts_first' && trailer) {
+        // 1a. Bulunduğu şehirdeki aktif Büyük İhale
         for (const tnd of Object.values(state.activeTenders)) {
           if (
             tnd.originCityId === truck.cityId &&
@@ -322,6 +323,7 @@ export function runBranchManagers(state: GameState): void {
         }
         if (dispatched) continue;
 
+        // 1b. Bulunduğu şehirdeki aktif Düzenli Kontrat
         for (const cnt of Object.values(state.activeContracts)) {
           if (
             cnt.originCityId === truck.cityId &&
@@ -338,9 +340,64 @@ export function runBranchManagers(state: GameState): void {
           }
         }
         if (dispatched) continue;
+
+        // 1c. Başka şehirde bekleyen uygun İhale veya Kontrat varsa tırı doğrudan oraya yönlendir!
+        let targetOriginCityId: string | null = null;
+        let bestTargetDist = Infinity;
+
+        for (const tnd of Object.values(state.activeTenders)) {
+          if (
+            tnd.trailerType === trailer.type &&
+            tnd.completedTrips + tnd.inTransitTrips < tnd.requiredTrips &&
+            tnd.originCityId !== truck.cityId
+          ) {
+            const reqCert = TRAILER_REQUIRED_CERT[tnd.trailerType];
+            if (reqCert && !driver.certifications.includes(reqCert)) continue;
+            const r = findRoute(truck.cityId, tnd.originCityId);
+            if (r && r.totalDistanceKm < bestTargetDist) {
+              bestTargetDist = r.totalDistanceKm;
+              targetOriginCityId = tnd.originCityId;
+            }
+          }
+        }
+
+        if (!targetOriginCityId) {
+          for (const cnt of Object.values(state.activeContracts)) {
+            if (
+              cnt.trailerType === trailer.type &&
+              cnt.completedTrips + cnt.inTransitTrips < cnt.requiredTrips &&
+              cnt.originCityId !== truck.cityId
+            ) {
+              const reqCert = TRAILER_REQUIRED_CERT[cnt.trailerType];
+              if (reqCert && !driver.certifications.includes(reqCert)) continue;
+              const r = findRoute(truck.cityId, cnt.originCityId);
+              if (r && r.totalDistanceKm < bestTargetDist) {
+                bestTargetDist = r.totalDistanceKm;
+                targetOriginCityId = cnt.originCityId;
+              }
+            }
+          }
+        }
+
+        if (targetOriginCityId) {
+          // Önce tam o hedef şehre giden uygun bir spot yük varsa onu alarak kazançla git
+          const backhaul = Object.values(state.marketJobs).find((j) => {
+            if (j.originCityId !== truck.cityId || j.destCityId !== targetOriginCityId) return false;
+            if (j.trailerType !== trailer.type) return false;
+            const reqCert = TRAILER_REQUIRED_CERT[j.trailerType];
+            return !reqCert || driver.certifications.includes(reqCert);
+          });
+          if (backhaul && dispatchCargoJob(state, truck.id, backhaul.id).ok) {
+            continue;
+          }
+          // Yoksa vakit kaybetmeden ihale/kontrat çıkış şehrine boş nakil yap
+          if (dispatchDeadhead(state, truck.id, targetOriginCityId).ok) {
+            continue;
+          }
+        }
       }
 
-      // 2. Öncelik: Bulunduğu şehirdeki en kârlı uygun spot iş
+      // 2. ÖNCELİK: Bulunduğu şehirdeki en kârlı uygun spot iş
       const jobsHere = Object.values(state.marketJobs)
         .filter((j) => {
           if (j.originCityId !== truck.cityId) return false;
@@ -357,40 +414,30 @@ export function runBranchManagers(state: GameState): void {
         if (res.ok) continue;
       }
 
-      // 3. Öncelik: En yakın uygun iş veya aktif ihale/kontrat çıkış şehrine kısa boş nakil
-      let bestCityId: string | null = null;
-      let bestDist = 550;
-      if (branch.managerMode === 'contracts_first' && trailer) {
-        for (const tnd of Object.values(state.activeTenders)) {
-          if (tnd.trailerType === trailer.type && tnd.completedTrips + tnd.inTransitTrips < tnd.requiredTrips && tnd.originCityId !== truck.cityId) {
-            const r = findRoute(truck.cityId, tnd.originCityId);
-            if (r && r.totalDistanceKm < bestDist) {
-              bestDist = r.totalDistanceKm;
-              bestCityId = tnd.originCityId;
-            }
-          }
+      // 3. ÖNCELİK: Şehirde uygun iş yoksa mesafe sınırı olmadan EN YAKIN uygun iş bulunan çevre şehre yönlendir
+      let nearestCityId: string | null = null;
+      let nearestDist = Infinity;
+      const checkedCities = new Set<string>([truck.cityId]);
+
+      for (const j of Object.values(state.marketJobs)) {
+        if (checkedCities.has(j.originCityId)) continue;
+        if (trailer && j.trailerType !== trailer.type) continue;
+        const reqCert = TRAILER_REQUIRED_CERT[j.trailerType];
+        if (reqCert && !driver.certifications.includes(reqCert)) continue;
+        checkedCities.add(j.originCityId);
+        const r = findRoute(truck.cityId, j.originCityId);
+        if (r && r.totalDistanceKm < nearestDist) {
+          nearestDist = r.totalDistanceKm;
+          nearestCityId = j.originCityId;
         }
       }
-      if (!bestCityId) {
-        for (const j of Object.values(state.marketJobs)) {
-          if (j.originCityId === truck.cityId) continue;
-          if (trailer && j.trailerType !== trailer.type) continue;
-          const reqCert = TRAILER_REQUIRED_CERT[j.trailerType];
-          if (reqCert && !driver.certifications.includes(reqCert)) continue;
-          const r = findRoute(truck.cityId, j.originCityId);
-          if (r && r.totalDistanceKm < bestDist) {
-            bestDist = r.totalDistanceKm;
-            bestCityId = j.originCityId;
-          }
-        }
-      }
-      if (bestCityId) {
-        dispatchDeadhead(state, truck.id, bestCityId);
+
+      if (nearestCityId) {
+        dispatchDeadhead(state, truck.id, nearestCityId);
       }
     }
   }
 }
-
 function processDailyCosts(state: GameState): void {
   for (const truck of Object.values(state.trucks)) {
     if (!truck.activeTripId && !state.branches[truck.cityId]) {

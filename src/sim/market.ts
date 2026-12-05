@@ -116,24 +116,26 @@ export function refreshMarket(state: GameState): void {
     }
   }
 
-  const activeCities = new Set<string>();
-  for (const d of Object.values(state.drivers)) {
-    if (!d.activeTripId) activeCities.add(d.cityId);
-  }
-  for (const t of Object.values(state.trucks)) {
-    if (!t.activeTripId) activeCities.add(t.cityId);
+  // v1.1.0: Şehrin ekonomik ağırlığına göre hedef ilan sayısı (büyük şehirlerde çok daha fazla iş)
+  const targetByWeight: Record<number, number> = { 5: 13, 4: 9, 3: 6, 2: 4, 1: 3 };
+  const countsByCity: Record<string, number> = {};
+  for (const j of Object.values(state.marketJobs)) {
+    countsByCity[j.originCityId] = (countsByCity[j.originCityId] ?? 0) + 1;
   }
 
-  for (const cityId of activeCities) {
-    const countHere = Object.values(state.marketJobs).filter((j) => j.originCityId === cityId).length;
-    for (let i = countHere; i < 7; i++) {
-      generateSpotJob(state, cityId);
+  for (const city of CITIES) {
+    const target = targetByWeight[city.economyWeight] ?? 4;
+    const current = countsByCity[city.id] ?? 0;
+    for (let i = current; i < target; i++) {
+      if (generateSpotJob(state, city.id)) {
+        countsByCity[city.id] = (countsByCity[city.id] ?? 0) + 1;
+      }
     }
   }
 
   let currentCount = Object.keys(state.marketJobs).length;
   let guard = 0;
-  while (currentCount < ECONOMY.maxMarketJobs && guard < 300) {
+  while (currentCount < ECONOMY.maxMarketJobs && guard < 200) {
     guard += 1;
     if (generateSpotJob(state)) currentCount += 1;
   }

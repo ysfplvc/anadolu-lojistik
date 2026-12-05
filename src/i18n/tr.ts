@@ -3,6 +3,7 @@ export const tr = {
   themeLight: '☀️',
   themeDark: '🌙',
   tabJobs: 'İşler',
+  tabTrips: 'Sefer',
   tabFleet: 'Filo',
   tabBranches: 'Şubeler',
   tabFinance: 'Finans',

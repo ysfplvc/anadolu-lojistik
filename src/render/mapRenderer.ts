@@ -795,46 +795,160 @@ export class TurkeyMapRenderer {
       ctx.restore();
     }
 
-    // Hareket halindeki tırları çiz
+    // v1.1.0: Hareket halindeki tırları modeline, dorse tipine ve yakınlaştırmaya göre çiz
     for (const trip of Object.values(state.activeTrips)) {
       const pose = this.getTripPose(trip);
       if (!pose) continue;
       const sp = this.worldToScreen(pose.pos.x, pose.pos.y);
       const drv = state.drivers[trip.driverId];
+      const trk = trip.truckId ? state.trucks[trip.truckId] : null;
       const isResting = Boolean(drv && drv.restHoursRemaining > 0 && trip.kind !== 'driver_transfer');
 
       ctx.save();
       ctx.translate(sp.x, sp.y);
       ctx.rotate(pose.angle);
 
-      if (trip.kind !== 'driver_transfer') {
-        ctx.fillStyle = trip.kind === 'freelance' ? pal.truckFreelance : pal.truckBody;
+      if (trip.kind === 'driver_transfer') {
+        // Otobüs transferi
+        ctx.fillStyle = '#38bdf8';
         ctx.strokeStyle = pal.cityStroke;
         ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.roundRect(-13, -4.5, 14, 9, 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = pal.truckCab;
-        ctx.beginPath();
-        ctx.roundRect(2, -4, 7, 8, 2);
+        ctx.roundRect(-8, -4, 16, 8, 3);
         ctx.fill();
         ctx.stroke();
       } else {
-        ctx.fillStyle = pal.routeHighlight;
-        ctx.beginPath();
-        ctx.arc(0, 0, 5, 0, Math.PI * 2);
-        ctx.fill();
+        // 1) Dorse çizimi (dorse tipine göre özgün renk ve şekil)
+        const trlType = trip.trailerType;
+        if (trlType) {
+          ctx.strokeStyle = pal.cityStroke;
+          ctx.lineWidth = 1.1;
+
+          if (trlType === 'reefer') {
+            // Frigorifik: buz beyazı gövde + ön soğutucu ünitesi + mavi şerit
+            ctx.fillStyle = '#e0f2fe';
+            ctx.beginPath();
+            ctx.roundRect(-15, -4.6, 15, 9.2, 1.5);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#0284c7';
+            ctx.fillRect(-13, -1.5, 11, 3);
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(-0.5, -3.5, 2, 7);
+          } else if (trlType === 'tanker') {
+            // Tanker / ADR: metalik gümüş yuvarlak kapsül + turuncu ADR bandı
+            ctx.fillStyle = '#cbd5e1';
+            ctx.beginPath();
+            ctx.roundRect(-15, -4.2, 15, 8.4, 4.2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#ea580c';
+            ctx.fillRect(-9, -4.1, 3.5, 8.2);
+          } else if (trlType === 'tipper') {
+            // Damperli: endüstriyel sarı-hardal konik/kasa şekli
+            ctx.fillStyle = '#eab308';
+            ctx.beginPath();
+            ctx.moveTo(-15, -3.8);
+            ctx.lineTo(-1, -4.8);
+            ctx.lineTo(-1, 4.8);
+            ctx.lineTo(-15, 3.8);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            ctx.strokeStyle = '#713f12';
+            ctx.beginPath();
+            ctx.moveTo(-10, -4);
+            ctx.lineTo(-10, 4);
+            ctx.moveTo(-5, -4.4);
+            ctx.lineTo(-5, 4.4);
+            ctx.stroke();
+          } else if (trlType === 'lowbed') {
+            // Lowbed Ağır Nakliye: koyu gri uzun platform + üstte makine yükü
+            ctx.fillStyle = '#475569';
+            ctx.beginPath();
+            ctx.roundRect(-17, -4.8, 17, 9.6, 1);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#f59e0b';
+            ctx.fillRect(-13, -2.8, 8, 5.6);
+          } else {
+            // Tenteli (curtainsider): turkuaz-petrol branda + dikey nervürler
+            ctx.fillStyle = trip.kind === 'freelance' ? pal.truckFreelance : '#0d9488';
+            ctx.beginPath();
+            ctx.roundRect(-14.5, -4.5, 14.5, 9, 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+            ctx.lineWidth = 0.8;
+            ctx.beginPath();
+            ctx.moveTo(-10, -4.2);
+            ctx.lineTo(-10, 4.2);
+            ctx.moveTo(-5.5, -4.2);
+            ctx.lineTo(-5.5, 4.2);
+            ctx.stroke();
+          }
+        }
+
+        // 2) Çekici Kabini (çekici modeline göre özgün renk ve şekil)
+        const modelId = trk?.modelId ?? 'freelance';
+        ctx.strokeStyle = pal.cityStroke;
+        ctx.lineWidth = 1.2;
+
+        if (modelId === 'toros_1848') {
+          // Toros 1848 Eco: zümrüt yeşili aerodinamik burunlu kabin
+          ctx.fillStyle = '#10b981';
+          ctx.beginPath();
+          ctx.moveTo(1.5, -4.2);
+          ctx.lineTo(7.5, -4.2);
+          ctx.lineTo(10, -2.4);
+          ctx.lineTo(10, 2.4);
+          ctx.lineTo(7.5, 4.2);
+          ctx.lineTo(1.5, 4.2);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        } else if (modelId === 'kuzey_540') {
+          // Kuzey 540 Heavy: ağır hizmet kırmızı uzun kabin + altın tavan çizgisi
+          ctx.fillStyle = '#dc2626';
+          ctx.beginPath();
+          ctx.roundRect(1, -4.7, 9.5, 9.4, 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(2.5, -3.5, 2, 7);
+        } else if (modelId === 'anadolu_1840') {
+          // Anadolu 1840: klasik kehribar/turuncu kompakt kabin
+          ctx.fillStyle = '#f59e0b';
+          ctx.beginPath();
+          ctx.roundRect(1.5, -4, 7.2, 8, 2);
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          // Serbest şoför (firma tırı): mavi kabin
+          ctx.fillStyle = '#3b82f6';
+          ctx.beginPath();
+          ctx.roundRect(1.5, -4, 7.2, 8, 2);
+          ctx.fill();
+          ctx.stroke();
+        }
       }
       ctx.restore();
 
-      if (isResting) {
+      // Yakınlaştırıldığında tırın üstünde şoför ismi (+ mola durumu)
+      const showDriverName = this.zoom >= 1.35 && Boolean(drv);
+      if (showDriverName || isResting) {
         ctx.save();
-        ctx.font = '700 10px system-ui, sans-serif';
+        ctx.font = '700 10px system-ui, -apple-system, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillStyle = pal.citySelected;
-        ctx.fillText('Zzz', sp.x, sp.y - 10);
+        ctx.textBaseline = 'bottom';
+        const label = showDriverName
+          ? `${drv!.name}${isResting ? ' (Zzz)' : ''}`
+          : 'Zzz';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = pal.labelHalo;
+        ctx.strokeText(label, sp.x, sp.y - 11);
+        ctx.fillStyle = isResting ? pal.citySelected : pal.labelText;
+        ctx.fillText(label, sp.x, sp.y - 11);
         ctx.restore();
       }
     }

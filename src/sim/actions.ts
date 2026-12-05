@@ -691,6 +691,41 @@ export function takeLoan(state: GameState, packageId: LoanPackageId): ActionResu
   return { ok: true, createdId: loanId };
 }
 
+
+/**
+ * v1.1.0: Geciken kredi taksidini bakiye yeterli olunca anında manuel ödeyebilme.
+ */
+export function payOverdueLoanInstallment(state: GameState, loanId: string): ActionResult {
+  const loan = state.loans[loanId];
+  if (!loan) return { ok: false, error: 'loan_not_found' };
+  if (loan.missedPayments <= 0) return { ok: false, error: 'no_overdue_payment' };
+
+  const payment = Math.min(loan.monthlyPayment, loan.remainingBalance);
+  if (state.money < payment) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= payment;
+  loan.remainingBalance -= payment;
+  loan.missedPayments = Math.max(0, loan.missedPayments - 1);
+  loan.remainingMonths = Math.max(0, loan.remainingMonths - 1);
+  state.stats.totalLoanInterestPaid += Math.round(payment * 0.18);
+  state.currentMonthExpenses += payment;
+  state.creditScore = Math.min(100, state.creditScore + 3);
+
+  if (loan.remainingBalance <= 0) {
+    delete state.loans[loanId];
+    state.creditScore = Math.min(100, state.creditScore + 3);
+    pushNotification(state, 'info', 'Kredi Tamamlandı', 'Geciken taksit ödenerek kredi tamamen kapandı.');
+  } else {
+    pushNotification(
+      state,
+      'info',
+      'Geciken Taksit Ödendi',
+      `${payment.toLocaleString('tr-TR')} ₺ tutarındaki gecikmiş taksit ödendi (+3 kredi notu).`
+    );
+  }
+  return { ok: true };
+}
+
 export function repayLoanEarly(state: GameState, loanId: string): ActionResult {
   const loan = state.loans[loanId];
   if (!loan) return { ok: false, error: 'loan_not_found' };

@@ -85,6 +85,19 @@ export const ROADS: readonly RoadDef[] = [
   { id: 'erz-agr', from: 'erzurum', to: 'agri', distanceKm: 185, roadClass: 'divided', speedLimitKmh: 72 },
   { id: 'erz-art', from: 'erzurum', to: 'artvin', distanceKm: 225, roadClass: 'mountain', speedLimitKmh: 60 },
   { id: 'agr-van', from: 'agri', to: 'van', distanceKm: 230, roadClass: 'divided', speedLimitKmh: 70 },
+
+  // v1.1.0: Gerçekçi eksik Türkiye karayolu koridorları
+  { id: 'sak-esk', from: 'sakarya', to: 'eskisehir', distanceKm: 195, roadClass: 'divided', speedLimitKmh: 78 },
+  { id: 'can-izm', from: 'canakkale', to: 'izmir', distanceKm: 325, roadClass: 'divided', speedLimitKmh: 78 },
+  { id: 'ank-afy', from: 'ankara', to: 'afyon', distanceKm: 255, roadClass: 'divided', speedLimitKmh: 82 },
+  { id: 'cor-kay', from: 'corum', to: 'kayseri', distanceKm: 290, roadClass: 'divided', speedLimitKmh: 76 },
+  { id: 'siv-ord', from: 'sivas', to: 'ordu', distanceKm: 310, roadClass: 'mountain', speedLimitKmh: 64 },
+  { id: 'kon-ada', from: 'konya', to: 'adana', distanceKm: 350, roadClass: 'highway', speedLimitKmh: 84, passName: 'Pozantı' },
+  { id: 'kay-ada', from: 'kayseri', to: 'adana', distanceKm: 330, roadClass: 'highway', speedLimitKmh: 84 },
+  { id: 'mal-san', from: 'malatya', to: 'sanliurfa', distanceKm: 275, roadClass: 'divided', speedLimitKmh: 74 },
+  { id: 'mal-erz', from: 'malatya', to: 'erzurum', distanceKm: 430, roadClass: 'divided', speedLimitKmh: 72 },
+  { id: 'erz-diy', from: 'erzurum', to: 'diyarbakir', distanceKm: 395, roadClass: 'mountain', speedLimitKmh: 66 },
+  { id: 'van-sir', from: 'van', to: 'sirnak', distanceKm: 335, roadClass: 'mountain', speedLimitKmh: 60 },
 ] as const;
 
 export function findRoadBetween(a: string, b: string): RoadDef | undefined {

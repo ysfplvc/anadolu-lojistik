@@ -1,4 +1,4 @@
-export type SpeedMultiplier = 0 | 1 | 2 | 4 | 8 | 16;
+export type SpeedMultiplier = 0 | 1 | 2 | 4 | 8 | 16 | 32;
 export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
 export type TrailerType = 'curtainsider' | 'reefer' | 'tipper' | 'tanker' | 'lowbed';
 export type CareerStage = 'freelancer' | 'owner_operator' | 'regional' | 'national';

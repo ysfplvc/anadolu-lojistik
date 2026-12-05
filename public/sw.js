@@ -1,4 +1,4 @@
-const CACHE_NAME = 'anadolu-lojistik-v1.0.0';
+const CACHE_NAME = 'anadolu-lojistik-v1.1.1';
 const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {

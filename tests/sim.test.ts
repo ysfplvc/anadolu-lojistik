@@ -16,6 +16,7 @@ import {
   hireBranchManager,
   transferDriver,
   getBranchCapacity,
+  payOverdueLoanInstallment,
   repayLoanEarly,
   takeLoan,
   trainDriver,
@@ -271,5 +272,85 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     expect(hireBranchManager(state, 'amasya').ok).toBe(true);
     runBranchManagers(state);
     expect(state.trucks[trk.createdId!].activeTripId).not.toBeNull();
+  });
+
+  it('geciken kredi taksidi bakiye yeterli olunca manuel ödenebilir (v1.1.0)', () => {
+    const state = createInitialState(110);
+    const res = takeLoan(state, 'small_business');
+    expect(res.ok).toBe(true);
+    const loanId = res.createdId!;
+
+    // Parayı sıfırla ve 1 ay ilerlet -> taksit gecikmeli
+    state.money = 0;
+    stepSimulation(state, 24 * 31);
+    expect(state.loans[loanId].missedPayments).toBeGreaterThanOrEqual(1);
+
+    // Bakiye ekle ve geciken taksidi manuel öde
+    state.money = 50000;
+    const payRes = payOverdueLoanInstallment(state, loanId);
+    expect(payRes.ok).toBe(true);
+    expect(state.loans[loanId].missedPayments).toBe(0);
+  });
+
+  it('şube müdürü uygun dorseli tırı spot iş yerine aktif kontrat çıkış şehrine yönlendirir (v1.1.0)', () => {
+    const state = createInitialState(111);
+    state.money = 1000000;
+    foundCompany(state, 'Kontrat Öncelik A.Ş.', 'amasya');
+    upgradeBranchGarage(state, 'amasya');
+    hireBranchManager(state, 'amasya');
+
+    const trk = buyTruck(state, 'anadolu_1840', 'amasya');
+    const trl = buyTrailer(state, 'curtainsider', 'amasya');
+    attachTrailer(state, trk.createdId!, trl.createdId!);
+    assignDriver(state, trk.createdId!, 'player');
+
+    // Ankara çıkışlı aktif kontrat ekle (tır Amasya'da!)
+    state.activeContracts['cnt_priority'] = {
+      id: 'cnt_priority',
+      clientName: 'Öncelikli Firma',
+      originCityId: 'ankara',
+      destCityId: 'istanbul',
+      cargoName: 'Palet',
+      trailerType: 'curtainsider',
+      distanceKm: 450,
+      requiredTrips: 3,
+      completedTrips: 0,
+      inTransitTrips: 0,
+      rewardPerTrip: 12000,
+      completionBonus: 15000,
+      penaltyFee: 10000,
+      deadlineTotalHours: 500,
+    };
+
+    runBranchManagers(state);
+    const tripId = state.trucks[trk.createdId!].activeTripId;
+    expect(tripId).not.toBeNull();
+    // Tır Ankara'ya doğru yönlendirilmeli (boş nakil veya Ankara'ya giden yük)
+    expect(state.activeTrips[tripId!].destCityId).toBe('ankara');
+  });
+
+  it('tamamlanmayan kontrat süresi dolduğunda itibar düşer (v1.1.0)', () => {
+    const state = createInitialState(112);
+    state.reputation = 20;
+    state.activeContracts['cnt_fail'] = {
+      id: 'cnt_fail',
+      clientName: 'Ceza Test A.Ş.',
+      originCityId: 'amasya',
+      destCityId: 'samsun',
+      cargoName: 'Test',
+      trailerType: 'curtainsider',
+      distanceKm: 130,
+      requiredTrips: 2,
+      completedTrips: 0,
+      inTransitTrips: 0,
+      rewardPerTrip: 5000,
+      completionBonus: 3000,
+      penaltyFee: 6000,
+      deadlineTotalHours: 10,
+    };
+
+    stepSimulation(state, 30);
+    expect(state.activeContracts['cnt_fail']).toBeUndefined();
+    expect(state.reputation).toBeLessThan(20);
   });
 });

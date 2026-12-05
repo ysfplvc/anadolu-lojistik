@@ -96,7 +96,7 @@ export const CONTRACT_CLIENTS: readonly string[] = [
 ];
 
 export const ECONOMY = {
-  startingMoney: 20000,
+  startingMoney: 200000,
   startingCityId: 'amasya',
   startingCreditScore: 65,
   maxActiveLoans: 3,
@@ -118,7 +118,7 @@ export const ECONOMY = {
   branchOpenCost: 90000,
   parkingDailyFee: 450,
   maintenanceCostPerKm: 2.6,
-  maxMarketJobs: 180,
+  maxMarketJobs: 340,
   jobExpiryHours: 48,
   maxContractOffers: 6,
   maxActiveContracts: 4,
