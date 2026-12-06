@@ -154,11 +154,11 @@ export function mountApp(root: HTMLElement): void {
   const importInput = document.getElementById('import-file') as HTMLInputElement;
 
   let toastTimer: number | undefined;
-  function showToast(msg: string): void {
+  function showToast(msg: string, durationMs = 2500): void {
     toastEl.textContent = msg;
     toastEl.classList.add('show');
     window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => toastEl.classList.remove('show'), 2500);
+    toastTimer = window.setTimeout(() => toastEl.classList.remove('show'), durationMs);
   }
 
   function applySheetMode(mode: SheetMode): void {
@@ -1537,8 +1537,24 @@ export function mountApp(root: HTMLElement): void {
     deferredInstallPrompt = e as unknown as { prompt: () => Promise<void> };
     pwaInstallBtn.style.display = 'inline-block';
   });
+  // iPhone/iPad Safari kurulum istemi sunmaz: düğme "Ana Ekrana Ekle" yönergesini gösterir
+  const isStandalone =
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (navigator as unknown as { standalone?: boolean }).standalone === true;
+  const isIOS =
+    /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS && !isStandalone) pwaInstallBtn.style.display = 'inline-block';
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    pwaInstallBtn.style.display = 'none';
+    showToast(t('installDone'));
+  });
   pwaInstallBtn.addEventListener('click', async () => {
-    if (!deferredInstallPrompt) return;
+    if (!deferredInstallPrompt) {
+      if (isIOS) showToast(t('installIosHint'), 7000);
+      return;
+    }
     await deferredInstallPrompt.prompt();
     deferredInstallPrompt = null;
     pwaInstallBtn.style.display = 'none';

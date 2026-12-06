@@ -25,6 +25,8 @@ export const tr = {
   forecastTitle: 'Finansal Tahminler',
   autoPauseLabel: 'Kritik uyarıda oyunu otomatik duraklat',
   noAlerts: 'Şu an aktif kritik uyarı veya sorun yok.',
+  installIosHint: 'Kurmak için Safari\'de Paylaş (⬆️) düğmesine, ardından "Ana Ekrana Ekle"ye dokunun.',
+  installDone: 'Anadolu Lojistik cihazınıza kuruldu.',
 } as const;
 
 export type I18nKey = keyof typeof tr;
