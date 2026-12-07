@@ -788,7 +788,7 @@ export class TurkeyMapRenderer {
       if (this.activePointers.size === 1 && this.isDragging) {
         const dx = pos.x - this.lastPanPos.x;
         const dy = pos.y - this.lastPanPos.y;
-        if (Math.hypot(dx, dy) > 3) {
+        if (Math.hypot(dx, dy) > 10) {
           this.dragMoved = true;
           this.followTripId = null;
         }
