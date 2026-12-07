@@ -1,18 +1,30 @@
-import { CITIES, CITY_MAP } from '../data/cities';
-import { findRoadBetween, ROADS, type RoadDef } from '../data/roads';
+import { type CityDef } from '../data/cities';
+import {
+  buildExportPayload,
+  cloneMapData,
+  createCityId,
+  createRoadId,
+  estimateKmBetween,
+  loadCustomMapData,
+  parseCustomMapJson,
+  resetCustomMapData,
+  saveCustomMapData,
+  type CustomMapData,
+} from '../data/mapOverrides';
+import { findRoadBetween, type RoadClass, type RoadDef } from '../data/roads';
 import {
   ANATOLIA_POLYGON,
   CYPRUS_POLYGON,
   ISLANDS,
   LAKES,
   MAP_BOUNDS,
-  ROAD_WAYPOINTS,
   THRACE_POLYGON,
   type LonLat,
 } from '../data/turkeyGeo';
 import type { ActiveTrip, GameState } from '../sim/types';
 
 export type MapTheme = 'light' | 'dark';
+export type EditorMode = 'move_city' | 'add_city' | 'edit_road' | 'add_road' | 'delete_road';
 
 interface Vec2 {
   x: number;
@@ -54,16 +66,16 @@ const PALETTES: Record<MapTheme, Palette> = {
     seaBottom: '#b8d7ee',
     grid: 'rgba(30, 58, 95, 0.08)',
     coastGlow: 'rgba(14, 116, 144, 0.14)',
-    landFill: '#f7f5ee',
-    landStroke: '#8d99ae',
+    landFill: '#f7f4ec',
+    landStroke: '#94a3b8',
     cyprusFill: '#ebe7dc',
     lakeFill: '#a8d1ec',
     lakeStroke: '#7fb3d5',
-    highwayCasing: '#9a3412',
-    highwayFill: '#f97316',
-    dividedCasing: '#991b1b',
-    dividedFill: '#ef4444',
-    mountainFill: '#a16207',
+    highwayCasing: '#14532d',
+    highwayFill: '#16a34a',
+    dividedCasing: '#7f1d1d',
+    dividedFill: '#dc2626',
+    mountainFill: '#475569',
     cityDot: '#334155',
     cityDotMajor: '#0f172a',
     cityStroke: '#ffffff',
@@ -78,20 +90,20 @@ const PALETTES: Record<MapTheme, Palette> = {
     truckFreelance: '#2563eb',
   },
   dark: {
-    seaTop: '#081426',
-    seaBottom: '#0d1f36',
-    grid: 'rgba(148, 163, 184, 0.08)',
-    coastGlow: 'rgba(56, 189, 248, 0.15)',
-    landFill: '#1b2638',
-    landStroke: '#475569',
-    cyprusFill: '#152030',
+    seaTop: '#091322',
+    seaBottom: '#0e1b2f',
+    grid: 'rgba(148, 163, 184, 0.06)',
+    coastGlow: 'rgba(56, 189, 248, 0.12)',
+    landFill: '#162030',
+    landStroke: '#334155',
+    cyprusFill: '#121b29',
     lakeFill: '#0e2942',
     lakeStroke: '#38bdf8',
-    highwayCasing: '#431407',
-    highwayFill: '#fb923c',
+    highwayCasing: '#052e16',
+    highwayFill: '#22c55e',
     dividedCasing: '#450a0a',
-    dividedFill: '#f87171',
-    mountainFill: '#ca8a04',
+    dividedFill: '#ef4444',
+    mountainFill: '#64748b',
     cityDot: '#cbd5e1',
     cityDotMajor: '#f8fafc',
     cityStroke: '#0f172a',
@@ -117,6 +129,24 @@ function project(lon: number, lat: number): Vec2 {
   const x = ((lon - MAP_BOUNDS.minLon) / LON_SPAN) * WORLD_W;
   const y = ((MAP_BOUNDS.maxLat - lat) / LAT_SPAN) * WORLD_H;
   return { x, y };
+}
+
+function unproject(wx: number, wy: number): { lon: number; lat: number } {
+  const lon = MAP_BOUNDS.minLon + (wx / WORLD_W) * LON_SPAN;
+  const lat = MAP_BOUNDS.maxLat - (wy / WORLD_H) * LAT_SPAN;
+  return {
+    lon: Number(Math.max(25.0, Math.min(46.0, lon)).toFixed(3)),
+    lat: Number(Math.max(35.0, Math.min(43.0, lat)).toFixed(3)),
+  };
+}
+
+function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
 function samplePolyline(points: Vec2[], subdivisions = 8): Vec2[] {
@@ -150,26 +180,55 @@ function samplePolyline(points: Vec2[], subdivisions = 8): Vec2[] {
   return result;
 }
 
-function buildRoadCurve(road: RoadDef): Vec2[] {
-  const fromCity = CITY_MAP[road.from];
-  const toCity = CITY_MAP[road.to];
-  const pts: Vec2[] = [project(fromCity.lon, fromCity.lat)];
-  const wps = ROAD_WAYPOINTS[road.id];
-  if (wps) {
+function hashRoadId(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+function buildRoadCurveFromData(
+  road: RoadDef,
+  cityMap: Record<string, CityDef>,
+  waypoints: Record<string, LonLat[]>
+): Vec2[] {
+  const fromC = cityMap[road.from];
+  const toC = cityMap[road.to];
+  if (!fromC || !toC) return [];
+  const start = project(fromC.lon, fromC.lat);
+  const end = project(toC.lon, toC.lat);
+  const pts: Vec2[] = [start];
+  const wps = waypoints[road.id];
+  if (wps && wps.length > 0) {
     for (const [lon, lat] of wps) {
       pts.push(project(lon, lat));
     }
+  } else {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const len = Math.hypot(dx, dy);
+    if (len > 18) {
+      const nx = -dy / len;
+      const ny = dx / len;
+      const h = hashRoadId(road.id);
+      const sign = h % 2 === 0 ? 1 : -1;
+      const amp = Math.min(len * 0.12, 16) * (0.65 + (h % 35) / 100);
+      const amp2 = -amp * (0.45 + ((h >> 4) % 30) / 100);
+      pts.push({
+        x: start.x + dx * 0.34 + nx * amp * sign,
+        y: start.y + dy * 0.34 + ny * amp * sign,
+      });
+      pts.push({
+        x: start.x + dx * 0.68 + nx * amp2 * sign,
+        y: start.y + dy * 0.68 + ny * amp2 * sign,
+      });
+    }
   }
-  pts.push(project(toCity.lon, toCity.lat));
-  return samplePolyline(pts, 10);
+  pts.push(end);
+  return samplePolyline(pts, 12);
 }
-
-const CITY_POS: Record<string, Vec2> = Object.fromEntries(
-  CITIES.map((c) => [c.id, project(c.lon, c.lat)])
-);
-const ROAD_CURVES: Record<string, Vec2[]> = Object.fromEntries(
-  ROADS.map((r) => [r.id, buildRoadCurve(r)])
-);
 
 function tracePolygon(ctx: CanvasRenderingContext2D, coords: readonly LonLat[]): void {
   ctx.beginPath();
@@ -214,6 +273,22 @@ export class TurkeyMapRenderer {
   private latestState: GameState | null = null;
   private followTripId: string | null = null;
 
+  private customMap: CustomMapData = loadCustomMapData();
+  private cityMap: Record<string, CityDef> = {};
+  private cityPos: Record<string, Vec2> = {};
+  private roadCurves: Record<string, Vec2[]> = {};
+  private undoStack: CustomMapData[] = [];
+  private dragUndoSaved = false;
+
+  private editorMode: EditorMode | null = null;
+  private editorRoadClass: RoadClass = 'divided';
+  private editorSelectedRoadId: string | null = null;
+  private editorSelectedCityId: string | null = null;
+  private editorAddStartCityId: string | null = null;
+  private draggingCityId: string | null = null;
+  private draggingWaypointIdx: number | null = null;
+  private onEditorChange?: (msg?: string) => void;
+
   private activePointers = new Map<number, Vec2>();
   private isDragging = false;
   private dragMoved = false;
@@ -222,6 +297,7 @@ export class TurkeyMapRenderer {
 
   constructor(container: HTMLElement, onCitySelect: (cityId: string) => void) {
     this.onCitySelect = onCitySelect;
+    this.rebuildGeometry();
 
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'map-canvas';
@@ -284,12 +360,283 @@ export class TurkeyMapRenderer {
   }
 
   public focusCity(cityId: string, minZoomLevel = 1.65): void {
-    const pos = CITY_POS[cityId];
+    const pos = this.cityPos[cityId];
     if (!pos) return;
     this.camX = pos.x;
     this.camY = pos.y;
     this.zoom = Math.max(this.zoom, minZoomLevel);
     this.selectedCityId = cityId;
+  }
+
+  private pushUndo(): void {
+    this.undoStack.push(cloneMapData(this.customMap));
+    if (this.undoStack.length > 30) this.undoStack.shift();
+  }
+
+  public canUndoEditor(): boolean {
+    return this.undoStack.length > 0;
+  }
+
+  public undoEditor(): void {
+    const prev = this.undoStack.pop();
+    if (!prev) return;
+    this.customMap = prev;
+    if (this.editorSelectedRoadId && !this.customMap.roads.some((r) => r.id === this.editorSelectedRoadId)) {
+      this.editorSelectedRoadId = null;
+    }
+    if (this.editorSelectedCityId && !this.customMap.cities.some((c) => c.id === this.editorSelectedCityId)) {
+      this.editorSelectedCityId = null;
+    }
+    saveCustomMapData(this.customMap);
+    this.rebuildGeometry();
+    this.onEditorChange?.('Son işlem geri alındı');
+  }
+
+  private rebuildGeometry(): void {
+    this.cityMap = {};
+    this.cityPos = {};
+    for (const c of this.customMap.cities) {
+      this.cityMap[c.id] = c;
+      this.cityPos[c.id] = project(c.lon, c.lat);
+    }
+    this.roadCurves = {};
+    for (const r of this.customMap.roads) {
+      this.roadCurves[r.id] = buildRoadCurveFromData(r, this.cityMap, this.customMap.waypoints);
+    }
+    this.staticDirty = true;
+  }
+
+  public setEditorMode(mode: EditorMode | null): void {
+    this.editorMode = mode;
+    this.draggingCityId = null;
+    this.draggingWaypointIdx = null;
+    this.editorAddStartCityId = null;
+    if (mode !== 'edit_road') this.editorSelectedRoadId = null;
+    if (mode !== 'move_city' && mode !== 'add_city') this.editorSelectedCityId = null;
+  }
+
+  public setEditorRoadClass(cls: RoadClass): void {
+    this.editorRoadClass = cls;
+  }
+
+  public setOnEditorChange(cb: (msg?: string) => void): void {
+    this.onEditorChange = cb;
+  }
+
+  public getSelectedEditorRoad(): RoadDef | null {
+    if (!this.editorSelectedRoadId) return null;
+    return this.customMap.roads.find((r) => r.id === this.editorSelectedRoadId) ?? null;
+  }
+
+  public getSelectedEditorCity(): CityDef | null {
+    if (!this.editorSelectedCityId) return null;
+    return this.cityMap[this.editorSelectedCityId] ?? null;
+  }
+
+  public getEditorCityName(id: string): string {
+    return this.cityMap[id]?.name ?? id;
+  }
+
+  public getEditorStats(): { cities: number; roads: number; borders: number } {
+    return {
+      cities: this.customMap.cities.length,
+      roads: this.customMap.roads.length,
+      borders: this.customMap.cities.filter((c) => c.isBorder).length,
+    };
+  }
+
+  public updateSelectedCity(patch: {
+    name?: string;
+    isBorder?: boolean;
+    isPort?: boolean;
+    economyWeight?: number;
+  }): void {
+    const city = this.getSelectedEditorCity();
+    if (!city) return;
+    this.pushUndo();
+    if (typeof patch.name === 'string' && patch.name.trim().length > 0) {
+      city.name = patch.name.trim();
+    }
+    if (typeof patch.isBorder === 'boolean') {
+      city.isBorder = patch.isBorder;
+      city.borderTargetRegion = patch.isBorder ? city.borderTargetRegion ?? 'Uluslararası Koridor' : undefined;
+    }
+    if (typeof patch.isPort === 'boolean') {
+      city.isPort = patch.isPort;
+    }
+    if (typeof patch.economyWeight === 'number') {
+      city.economyWeight = Math.max(1, Math.min(5, Math.round(patch.economyWeight)));
+    }
+    saveCustomMapData(this.customMap);
+    this.rebuildGeometry();
+    this.onEditorChange?.(`${city.name} güncellendi`);
+  }
+
+  public deleteSelectedCity(): void {
+    if (!this.editorSelectedCityId) return;
+    const city = this.cityMap[this.editorSelectedCityId];
+    if (!city) return;
+    this.pushUndo();
+    const id = city.id;
+    this.customMap.cities = this.customMap.cities.filter((c) => c.id !== id);
+    const removedRoadIds = this.customMap.roads
+      .filter((r) => r.from === id || r.to === id)
+      .map((r) => r.id);
+    this.customMap.roads = this.customMap.roads.filter((r) => r.from !== id && r.to !== id);
+    for (const rid of removedRoadIds) delete this.customMap.waypoints[rid];
+    this.editorSelectedCityId = null;
+    if (this.selectedCityId === id) this.selectedCityId = this.customMap.cities[0]?.id ?? null;
+    saveCustomMapData(this.customMap);
+    this.rebuildGeometry();
+    this.onEditorChange?.(`${city.name} ve bağlı ${removedRoadIds.length} yol silindi`);
+  }
+
+  public updateSelectedRoad(patch: { roadClass?: RoadClass; distanceKm?: number; passName?: string }): void {
+    const road = this.getSelectedEditorRoad();
+    if (!road) return;
+    this.pushUndo();
+    if (patch.roadClass) {
+      road.roadClass = patch.roadClass;
+      road.speedLimitKmh = patch.roadClass === 'highway' ? 88 : patch.roadClass === 'divided' ? 76 : 62;
+    }
+    if (typeof patch.distanceKm === 'number' && patch.distanceKm >= 10) {
+      road.distanceKm = Math.round(patch.distanceKm);
+    }
+    if (typeof patch.passName === 'string') {
+      road.passName = patch.passName.trim() || undefined;
+    }
+    saveCustomMapData(this.customMap);
+    this.rebuildGeometry();
+    this.onEditorChange?.('Yol güncellendi');
+  }
+
+  public addWaypointToSelectedRoad(): void {
+    const road = this.getSelectedEditorRoad();
+    if (!road) return;
+    const fromC = this.cityMap[road.from];
+    const toC = this.cityMap[road.to];
+    if (!fromC || !toC) return;
+    this.pushUndo();
+    const list = this.customMap.waypoints[road.id] ?? [];
+    if (list.length === 0) {
+      list.push([Number(((fromC.lon + toC.lon) / 2).toFixed(3)), Number(((fromC.lat + toC.lat) / 2).toFixed(3))]);
+    } else {
+      const last = list[list.length - 1];
+      list.push([Number(((last[0] + toC.lon) / 2).toFixed(3)), Number(((last[1] + toC.lat) / 2).toFixed(3))]);
+    }
+    this.customMap.waypoints[road.id] = list;
+    saveCustomMapData(this.customMap);
+    this.rebuildGeometry();
+    this.onEditorChange?.('Yeni kıvrım noktası eklendi — sarı noktayı sürükleyin');
+  }
+
+  public removeLastWaypointFromSelectedRoad(): void {
+    const road = this.getSelectedEditorRoad();
+    if (!road) return;
+    const list = this.customMap.waypoints[road.id];
+    if (list && list.length > 0) {
+      this.pushUndo();
+      list.pop();
+      if (list.length === 0) delete this.customMap.waypoints[road.id];
+      saveCustomMapData(this.customMap);
+      this.rebuildGeometry();
+      this.onEditorChange?.('Son kıvrım noktası silindi');
+    }
+  }
+
+  public deleteSelectedRoad(): void {
+    if (!this.editorSelectedRoadId) return;
+    const idx = this.customMap.roads.findIndex((r) => r.id === this.editorSelectedRoadId);
+    if (idx >= 0) {
+      this.pushUndo();
+      const removed = this.customMap.roads.splice(idx, 1)[0];
+      delete this.customMap.waypoints[removed.id];
+      this.editorSelectedRoadId = null;
+      saveCustomMapData(this.customMap);
+      this.rebuildGeometry();
+      this.onEditorChange?.('Yol silindi');
+    }
+  }
+
+  public exportEditorJson(): string {
+    return buildExportPayload(this.customMap);
+  }
+
+  public importEditorJson(raw: string): boolean {
+    const parsed = parseCustomMapJson(raw);
+    if (!parsed) return false;
+    this.pushUndo();
+    this.customMap = parsed;
+    this.editorSelectedRoadId = null;
+    this.editorSelectedCityId = null;
+    this.editorAddStartCityId = null;
+    saveCustomMapData(this.customMap);
+    this.rebuildGeometry();
+    this.onEditorChange?.(`JSON yüklendi (${parsed.cities.length} şehir, ${parsed.roads.length} yol)`);
+    return true;
+  }
+
+  public resetEditorMap(): void {
+    this.pushUndo();
+    this.customMap = resetCustomMapData();
+    this.editorSelectedRoadId = null;
+    this.editorSelectedCityId = null;
+    this.editorAddStartCityId = null;
+    this.rebuildGeometry();
+    this.onEditorChange?.('Harita varsayılana sıfırlandı');
+  }
+
+  private findNearestCityId(sx: number, sy: number, maxDist = 26): string | null {
+    let bestId: string | null = null;
+    let bestDist = maxDist;
+    for (const city of this.customMap.cities) {
+      const pos = this.cityPos[city.id];
+      if (!pos) continue;
+      const sp = this.worldToScreen(pos.x, pos.y);
+      const d = Math.hypot(sp.x - sx, sp.y - sy);
+      if (d < bestDist) {
+        bestDist = d;
+        bestId = city.id;
+      }
+    }
+    return bestId;
+  }
+
+  private findNearestRoadId(sx: number, sy: number, maxDist = 14): string | null {
+    let bestId: string | null = null;
+    let bestDist = maxDist;
+    for (const road of this.customMap.roads) {
+      const curve = this.roadCurves[road.id];
+      if (!curve || curve.length < 2) continue;
+      for (let i = 0; i < curve.length - 1; i++) {
+        const a = this.worldToScreen(curve[i].x, curve[i].y);
+        const b = this.worldToScreen(curve[i + 1].x, curve[i + 1].y);
+        const d = distToSegment(sx, sy, a.x, a.y, b.x, b.y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestId = road.id;
+        }
+      }
+    }
+    return bestId;
+  }
+
+  private findNearestWaypointIdx(sx: number, sy: number, maxDist = 18): number | null {
+    if (!this.editorSelectedRoadId) return null;
+    const wps = this.customMap.waypoints[this.editorSelectedRoadId];
+    if (!wps) return null;
+    let bestIdx: number | null = null;
+    let bestDist = maxDist;
+    for (let i = 0; i < wps.length; i++) {
+      const p = project(wps[i][0], wps[i][1]);
+      const sp = this.worldToScreen(p.x, p.y);
+      const d = Math.hypot(sp.x - sx, sp.y - sy);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
   }
 
   public focusOnPlayer(state: GameState): void {
@@ -356,10 +703,32 @@ export class TurkeyMapRenderer {
       this.activePointers.set(e.pointerId, pos);
 
       if (this.activePointers.size === 1) {
+        if (this.editorMode === 'move_city') {
+          const hitCity = this.findNearestCityId(pos.x, pos.y, 24);
+          if (hitCity) {
+            this.draggingCityId = hitCity;
+            this.editorSelectedCityId = hitCity;
+            this.selectedCityId = hitCity;
+            this.dragMoved = false;
+            this.dragUndoSaved = false;
+            this.onEditorChange?.();
+            return;
+          }
+        } else if (this.editorMode === 'edit_road' && this.editorSelectedRoadId) {
+          const wpIdx = this.findNearestWaypointIdx(pos.x, pos.y, 18);
+          if (wpIdx !== null) {
+            this.draggingWaypointIdx = wpIdx;
+            this.dragMoved = false;
+            this.dragUndoSaved = false;
+            return;
+          }
+        }
         this.isDragging = true;
         this.dragMoved = false;
         this.lastPanPos = pos;
       } else if (this.activePointers.size === 2) {
+        this.draggingCityId = null;
+        this.draggingWaypointIdx = null;
         const pts = Array.from(this.activePointers.values());
         this.lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       }
@@ -370,6 +739,39 @@ export class TurkeyMapRenderer {
       const rect = this.canvas.getBoundingClientRect();
       const pos = { x: e.clientX - rect.left, y: e.clientY - rect.top };
       this.activePointers.set(e.pointerId, pos);
+
+      if (this.activePointers.size === 1 && this.draggingCityId) {
+        if (!this.dragUndoSaved) {
+          this.pushUndo();
+          this.dragUndoSaved = true;
+        }
+        const w = this.screenToWorld(pos.x, pos.y);
+        const geo = unproject(w.x, w.y);
+        const city = this.cityMap[this.draggingCityId];
+        if (city) {
+          city.lon = geo.lon;
+          city.lat = geo.lat;
+          this.dragMoved = true;
+          this.rebuildGeometry();
+        }
+        return;
+      }
+
+      if (this.activePointers.size === 1 && this.draggingWaypointIdx !== null && this.editorSelectedRoadId) {
+        if (!this.dragUndoSaved) {
+          this.pushUndo();
+          this.dragUndoSaved = true;
+        }
+        const w = this.screenToWorld(pos.x, pos.y);
+        const geo = unproject(w.x, w.y);
+        const wps = this.customMap.waypoints[this.editorSelectedRoadId];
+        if (wps && wps[this.draggingWaypointIdx]) {
+          wps[this.draggingWaypointIdx] = [geo.lon, geo.lat];
+          this.dragMoved = true;
+          this.rebuildGeometry();
+        }
+        return;
+      }
 
       if (this.activePointers.size === 1 && this.isDragging) {
         const dx = pos.x - this.lastPanPos.x;
@@ -402,19 +804,168 @@ export class TurkeyMapRenderer {
     const handlePointerEnd = (e: PointerEvent) => {
       const rect = this.canvas.getBoundingClientRect();
       const pos = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-      const wasSingleTap = this.activePointers.size === 1 && !this.dragMoved;
+      const wasSingleTap = this.activePointers.size === 1 && !this.dragMoved && !this.draggingCityId && this.draggingWaypointIdx === null;
+
+      if (this.draggingCityId) {
+        if (this.dragMoved) {
+          saveCustomMapData(this.customMap);
+          this.onEditorChange?.(`${this.cityMap[this.draggingCityId]?.name ?? this.draggingCityId} konumu kaydedildi`);
+        }
+        this.draggingCityId = null;
+      }
+      if (this.draggingWaypointIdx !== null) {
+        if (this.dragMoved) {
+          saveCustomMapData(this.customMap);
+          this.onEditorChange?.('Yol kıvrımı kaydedildi');
+        }
+        this.draggingWaypointIdx = null;
+      }
 
       this.activePointers.delete(e.pointerId);
       if (this.activePointers.size < 2) this.lastPinchDist = 0;
       if (this.activePointers.size === 0) this.isDragging = false;
 
       if (wasSingleTap) {
-        this.pickCityAt(pos.x, pos.y);
+        if (this.editorMode) {
+          this.handleEditorTap(pos.x, pos.y);
+        } else {
+          this.pickCityAt(pos.x, pos.y);
+        }
       }
     };
 
     this.canvas.addEventListener('pointerup', handlePointerEnd);
     this.canvas.addEventListener('pointercancel', handlePointerEnd);
+  }
+
+  private handleEditorTap(sx: number, sy: number): void {
+    if (this.editorMode === 'add_city') {
+      const w = this.screenToWorld(sx, sy);
+      const geo = unproject(w.x, w.y);
+      const newName = `Yeni Şehir ${this.customMap.cities.length + 1}`;
+      const id = createCityId(newName, this.customMap.cities);
+      this.pushUndo();
+      this.customMap.cities.push({
+        id,
+        name: newName,
+        region: 'ic_anadolu',
+        lat: geo.lat,
+        lon: geo.lon,
+        economyWeight: 2,
+        specialties: ['curtainsider'],
+        isBorder: false,
+        isPort: false,
+      });
+      this.editorSelectedCityId = id;
+      this.selectedCityId = id;
+      saveCustomMapData(this.customMap);
+      this.rebuildGeometry();
+      this.onEditorChange?.(`${newName} eklendi — aşağıdan adını veya sınır kapısı durumunu düzenleyebilirsiniz`);
+      return;
+    }
+
+    if (this.editorMode === 'move_city') {
+      const hitCity = this.findNearestCityId(sx, sy, 26);
+      this.editorSelectedCityId = hitCity;
+      if (hitCity) this.selectedCityId = hitCity;
+      this.onEditorChange?.(hitCity ? `Seçili şehir: ${this.cityMap[hitCity]?.name}` : undefined);
+      return;
+    }
+
+    if (this.editorMode === 'add_road') {
+      const cityId = this.findNearestCityId(sx, sy, 28);
+      if (!cityId) return;
+      if (!this.editorAddStartCityId) {
+        this.editorAddStartCityId = cityId;
+        this.onEditorChange?.(`Başlangıç: ${this.cityMap[cityId]?.name ?? cityId}. Şimdi 2. şehre dokunun.`);
+        return;
+      }
+      if (this.editorAddStartCityId === cityId) {
+        this.editorAddStartCityId = null;
+        this.onEditorChange?.('Seçim iptal edildi');
+        return;
+      }
+      const from = this.editorAddStartCityId;
+      const to = cityId;
+      const coordA = this.cityMap[from];
+      const coordB = this.cityMap[to];
+      if (!coordA || !coordB) return;
+      this.pushUndo();
+      const id = createRoadId(from, to, this.editorRoadClass, this.customMap.roads);
+      const km = estimateKmBetween(coordA, coordB);
+      const speedLimitKmh =
+        this.editorRoadClass === 'highway' ? 88 : this.editorRoadClass === 'divided' ? 76 : 62;
+      this.customMap.roads.push({
+        id,
+        from,
+        to,
+        distanceKm: km,
+        roadClass: this.editorRoadClass,
+        speedLimitKmh,
+      });
+      this.editorAddStartCityId = null;
+      this.editorSelectedRoadId = id;
+      saveCustomMapData(this.customMap);
+      this.rebuildGeometry();
+      this.onEditorChange?.(
+        `Yol eklendi: ${this.cityMap[from]?.name} – ${this.cityMap[to]?.name} (${km} km)`
+      );
+      return;
+    }
+
+    if (this.editorMode === 'delete_road') {
+      const roadId = this.findNearestRoadId(sx, sy, 16);
+      if (!roadId) return;
+      const idx = this.customMap.roads.findIndex((r) => r.id === roadId);
+      if (idx >= 0) {
+        this.pushUndo();
+        const removed = this.customMap.roads.splice(idx, 1)[0];
+        delete this.customMap.waypoints[removed.id];
+        if (this.editorSelectedRoadId === roadId) this.editorSelectedRoadId = null;
+        saveCustomMapData(this.customMap);
+        this.rebuildGeometry();
+        this.onEditorChange?.(
+          `Yol silindi: ${this.cityMap[removed.from]?.name ?? removed.from} – ${this.cityMap[removed.to]?.name ?? removed.to}`
+        );
+      }
+      return;
+    }
+
+    if (this.editorMode === 'edit_road') {
+      const roadId = this.findNearestRoadId(sx, sy, 16);
+      if (!roadId) {
+        this.editorSelectedRoadId = null;
+        this.onEditorChange?.();
+        return;
+      }
+      if (this.editorSelectedRoadId === roadId) {
+        this.pushUndo();
+        const w = this.screenToWorld(sx, sy);
+        const geo = unproject(w.x, w.y);
+        const list = this.customMap.waypoints[roadId] ?? [];
+        list.push([geo.lon, geo.lat]);
+        this.customMap.waypoints[roadId] = list;
+        saveCustomMapData(this.customMap);
+        this.rebuildGeometry();
+        this.onEditorChange?.('Tıklanan yere kıvrım noktası eklendi — sarı noktayı sürükleyin');
+      } else {
+        this.editorSelectedRoadId = roadId;
+        const r = this.getSelectedEditorRoad();
+        if (r && (!this.customMap.waypoints[roadId] || this.customMap.waypoints[roadId].length === 0)) {
+          const a = this.cityMap[r.from];
+          const b = this.cityMap[r.to];
+          if (a && b) {
+            this.customMap.waypoints[roadId] = [
+              [Number(((a.lon + b.lon) / 2).toFixed(3)), Number(((a.lat + b.lat) / 2).toFixed(3))],
+            ];
+            this.rebuildGeometry();
+          }
+        }
+        this.onEditorChange?.(
+          r ? `Seçili yol: ${this.cityMap[r.from]?.name ?? r.from} – ${this.cityMap[r.to]?.name ?? r.to}` : undefined
+        );
+      }
+    }
   }
 
   private pickCityAt(sx: number, sy: number): void {
@@ -437,16 +988,7 @@ export class TurkeyMapRenderer {
       }
     }
 
-    let bestId: string | null = null;
-    let bestDist = 28;
-    for (const city of CITIES) {
-      const sp = this.worldToScreen(CITY_POS[city.id].x, CITY_POS[city.id].y);
-      const d = Math.hypot(sp.x - sx, sp.y - sy);
-      if (d < bestDist) {
-        bestDist = d;
-        bestId = city.id;
-      }
-    }
+    const bestId = this.findNearestCityId(sx, sy, 28);
     if (bestId) {
       this.selectedCityId = bestId;
       this.onCitySelect(bestId);
@@ -517,8 +1059,9 @@ export class TurkeyMapRenderer {
 
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const road of ROADS) {
-      const curve = ROAD_CURVES[road.id];
+    for (const road of this.customMap.roads) {
+      const curve = this.roadCurves[road.id];
+      if (!curve) continue;
       traceVecPath(ctx, curve);
       if (road.roadClass === 'highway') {
         ctx.strokeStyle = pal.highwayCasing;
@@ -531,24 +1074,26 @@ export class TurkeyMapRenderer {
       }
     }
 
-    for (const road of ROADS) {
-      const curve = ROAD_CURVES[road.id];
+    for (const road of this.customMap.roads) {
+      const curve = this.roadCurves[road.id];
+      if (!curve) continue;
       traceVecPath(ctx, curve);
       if (road.roadClass === 'highway') {
         ctx.strokeStyle = pal.highwayFill;
-        ctx.lineWidth = 3.0;
+        ctx.lineWidth = 3.6;
+        ctx.stroke();
+        // ETS tarzı çift şerit orta ayırıcı çizgi
+        ctx.strokeStyle = pal.highwayCasing;
+        ctx.lineWidth = 0.7;
         ctx.stroke();
       } else if (road.roadClass === 'divided') {
         ctx.strokeStyle = pal.dividedFill;
-        ctx.lineWidth = 1.8;
+        ctx.lineWidth = 1.9;
         ctx.stroke();
       } else {
-        ctx.save();
-        ctx.setLineDash([5, 4]);
         ctx.strokeStyle = pal.mountainFill;
-        ctx.lineWidth = 1.8;
+        ctx.lineWidth = 1.25;
         ctx.stroke();
-        ctx.restore();
       }
     }
 
@@ -559,7 +1104,7 @@ export class TurkeyMapRenderer {
   private getTripPose(trip: ActiveTrip): { pos: Vec2; angle: number } | null {
     const path = trip.pathCityIds;
     if (path.length < 2) {
-      const p = CITY_POS[trip.originCityId];
+      const p = this.cityPos[trip.originCityId];
       return p ? { pos: p, angle: 0 } : null;
     }
 
@@ -567,12 +1112,14 @@ export class TurkeyMapRenderer {
     for (let i = 0; i < path.length - 1; i++) {
       const a = path[i];
       const b = path[i + 1];
-      const road = findRoadBetween(a, b);
+      const road =
+        this.customMap.roads.find((r) => (r.from === a && r.to === b) || (r.from === b && r.to === a)) ??
+        findRoadBetween(a, b);
       const segKm = road?.distanceKm ?? 150;
 
       if (remainingKm <= segKm || i === path.length - 2) {
         const frac = Math.max(0, Math.min(1, remainingKm / Math.max(segKm, 1)));
-        let pts = road ? ROAD_CURVES[road.id] : [CITY_POS[a], CITY_POS[b]];
+        let pts = road && this.roadCurves[road.id] ? this.roadCurves[road.id] : [this.cityPos[a], this.cityPos[b]];
         if (road && road.from !== a) {
           pts = [...pts].reverse();
         }
@@ -658,8 +1205,8 @@ export class TurkeyMapRenderer {
         const a = trip.pathCityIds[i];
         const b = trip.pathCityIds[i + 1];
         const road = findRoadBetween(a, b);
-        if (road) {
-          traceVecPath(ctx, ROAD_CURVES[road.id]);
+        if (road && this.roadCurves[road.id]) {
+          traceVecPath(ctx, this.roadCurves[road.id]);
           ctx.stroke();
         }
       }
@@ -679,8 +1226,10 @@ export class TurkeyMapRenderer {
       }
     }
 
-    for (const city of CITIES) {
-      const sp = this.worldToScreen(CITY_POS[city.id].x, CITY_POS[city.id].y);
+    for (const city of this.customMap.cities) {
+      const pos = this.cityPos[city.id];
+      if (!pos) continue;
+      const sp = this.worldToScreen(pos.x, pos.y);
       if (sp.x < -70 || sp.x > this.width + 70 || sp.y < -50 || sp.y > this.height + 50) continue;
 
       const branch = state.branches[city.id];
@@ -817,7 +1366,13 @@ export class TurkeyMapRenderer {
       }
 
       const showLabel =
-        isMajor || isSelected || Boolean(branch) || isPlayerHere || idleWorkers > 0 || this.zoom >= 1.15;
+        isMajor ||
+        isSelected ||
+        Boolean(branch) ||
+        isPlayerHere ||
+        idleWorkers > 0 ||
+        (city.economyWeight >= 3 && this.zoom >= 1.0) ||
+        this.zoom >= 1.4;
       if (showLabel) {
         ctx.font = `${isMajor || branch ? '600 11.5px' : '500 10.5px'} system-ui, -apple-system, sans-serif`;
         ctx.textAlign = 'center';
@@ -832,7 +1387,7 @@ export class TurkeyMapRenderer {
 
     // M5: Kış geçidi olay ikonları (harita üzerinde canlı)
     for (const ev of Object.values(state.roadEvents)) {
-      const curve = ROAD_CURVES[ev.roadId];
+      const curve = this.roadCurves[ev.roadId];
       if (!curve || curve.length === 0) continue;
       const mid = curve[Math.floor(curve.length / 2)];
       const sp = this.worldToScreen(mid.x, mid.y);
@@ -1014,6 +1569,59 @@ export class TurkeyMapRenderer {
         ctx.fillStyle = isResting ? pal.citySelected : pal.labelText;
         ctx.fillText(label, sp.x, sp.y - 11);
         ctx.restore();
+      }
+    }
+
+    // Editör Modu Katmanı (Seçili yol, kıvrım tutamaçları ve başlangıç şehri)
+    if (this.editorMode) {
+      if (this.editorAddStartCityId && this.cityPos[this.editorAddStartCityId]) {
+        const sp = this.worldToScreen(
+          this.cityPos[this.editorAddStartCityId].x,
+          this.cityPos[this.editorAddStartCityId].y
+        );
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, 13, 0, Math.PI * 2);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (this.editorSelectedRoadId && this.roadCurves[this.editorSelectedRoadId]) {
+        const curve = this.roadCurves[this.editorSelectedRoadId];
+        ctx.save();
+        ctx.beginPath();
+        curve.forEach((pt, idx) => {
+          const sp = this.worldToScreen(pt.x, pt.y);
+          if (idx === 0) ctx.moveTo(sp.x, sp.y);
+          else ctx.lineTo(sp.x, sp.y);
+        });
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.restore();
+
+        const wps = this.customMap.waypoints[this.editorSelectedRoadId] ?? [];
+        wps.forEach(([lon, lat], idx) => {
+          const p = project(lon, lat);
+          const sp = this.worldToScreen(p.x, p.y);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 8, 0, Math.PI * 2);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fill();
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = '#0f172a';
+          ctx.stroke();
+          ctx.fillStyle = '#0f172a';
+          ctx.font = '700 9px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(idx + 1), sp.x, sp.y + 0.5);
+          ctx.restore();
+        });
       }
     }
 

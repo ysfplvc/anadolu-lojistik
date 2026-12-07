@@ -430,6 +430,79 @@ body {
   gap: 8px;
 }
 
+/* Harita Editörü Paneli */
+.editor-dock {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  z-index: 45;
+  background: var(--bg-panel);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 2px solid var(--accent);
+  border-radius: 18px;
+  padding: 10px 12px;
+  box-shadow: var(--shadow-lg);
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.editor-dock.open {
+  display: flex;
+}
+
+.editor-modes {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+
+.editor-modes .btn {
+  min-height: 36px;
+  padding: 4px 4px;
+  font-size: 11px;
+}
+
+.editor-input {
+  min-height: 34px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-app);
+  color: var(--text-main);
+  font-size: 12.5px;
+}
+
+.editor-subrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.editor-subrow .btn {
+  min-height: 34px;
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.modern-shell.editor-active .bottom-nav {
+  display: none;
+}
+
+@media (min-width: 900px) {
+  .editor-dock {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    width: 640px;
+    bottom: 14px;
+  }
+}
+
 @media (max-width: 899px) {
   .modern-shell.has-context .map-controls,
   .modern-shell.has-context .map-legend {

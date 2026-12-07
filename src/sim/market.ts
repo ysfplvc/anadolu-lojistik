@@ -116,8 +116,8 @@ export function refreshMarket(state: GameState): void {
     }
   }
 
-  // v1.1.0: Şehrin ekonomik ağırlığına göre hedef ilan sayısı (büyük şehirlerde çok daha fazla iş)
-  const targetByWeight: Record<number, number> = { 5: 13, 4: 9, 3: 6, 2: 4, 1: 3 };
+  // v1.4.0: 81 il için dengelenmiş ilan havuzu (büyük metropollerde daha fazla iş)
+  const targetByWeight: Record<number, number> = { 5: 10, 4: 7, 3: 5, 2: 3, 1: 2 };
   const countsByCity: Record<string, number> = {};
   for (const j of Object.values(state.marketJobs)) {
     countsByCity[j.originCityId] = (countsByCity[j.originCityId] ?? 0) + 1;

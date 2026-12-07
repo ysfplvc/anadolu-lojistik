@@ -12,7 +12,8 @@ import {
 } from '../data/economy';
 import { TRAILER_MODELS, TRAILER_MODEL_MAP, TRUCK_MODELS, TRUCK_MODEL_MAP } from '../data/fleet';
 import { t } from '../i18n';
-import { TurkeyMapRenderer, type MapTheme } from '../render/mapRenderer';
+import { TurkeyMapRenderer, type EditorMode, type MapTheme } from '../render/mapRenderer';
+import type { RoadClass } from '../data/roads';
 import {
   deserializeState,
   listSaveSlots,
@@ -141,12 +142,13 @@ export function mountModernApp(root: HTMLElement): void {
         <div class="legend-body" style="margin-top:6px; line-height:1.5;">
           <div>★ Merkez • S1-S3 Şube • ⚡ Müdür</div>
           <div>👤 Ana Şoför • 👷 İşçi</div>
-          <div><span style="color:#fb923c;">━</span> Otoyol • <span style="color:#f87171;">━</span> Bölünmüş • <span style="color:#ca8a04;">┄</span> Geçit</div>
+          <div><span style="color:#22c55e;">━</span> Otoyol (Ücretli) • <span style="color:#ef4444;">━</span> 2 Şeritli • <span style="color:#64748b;">━</span> Tek Şeritli</div>
           <div>! Ön Uyarı • ❄ Kar/Tipi • ✕ Kapalı</div>
         </div>
       </div>
 
       <div id="context-card" class="context-card" aria-hidden="true"></div>
+      <div id="editor-dock" class="editor-dock" aria-hidden="true"></div>
       <div id="confirm-overlay" class="confirm-overlay" aria-hidden="true"></div>
 
       <div id="sheet-backdrop" class="sheet-backdrop"></div>
@@ -183,6 +185,7 @@ export function mountModernApp(root: HTMLElement): void {
 
       <div id="toast" class="toast"></div>
       <input id="import-file" type="file" accept=".json" style="display:none;" />
+      <input id="editor-import-file" type="file" accept=".json" style="display:none;" />
     </div>
   `;
 
@@ -197,9 +200,13 @@ export function mountModernApp(root: HTMLElement): void {
   const sheetTitle = document.getElementById('sheet-title')!;
   const sheetBody = document.getElementById('sheet-body')!;
   const contextCard = document.getElementById('context-card')!;
+  const editorDock = document.getElementById('editor-dock')!;
   const confirmOverlay = document.getElementById('confirm-overlay')!;
   const modernShell = root.querySelector('.modern-shell')!;
   let pendingConfirmAction: (() => void) | null = null;
+  let editorOpen = false;
+  let editorMode: EditorMode = 'edit_road';
+  let editorAddClass: RoadClass = 'divided';
 
   function estimateCargoWeightTons(
     trailerType: TrailerType | null,
@@ -261,6 +268,7 @@ export function mountModernApp(root: HTMLElement): void {
   const navMenuBtn = document.getElementById('nav-menu-btn')!;
   const toastEl = document.getElementById('toast')!;
   const importInput = document.getElementById('import-file') as HTMLInputElement;
+  const editorImportInput = document.getElementById('editor-import-file') as HTMLInputElement;
 
   let toastTimer: number | undefined;
   function showToast(msg: string, durationMs = 2400): void {
@@ -457,8 +465,240 @@ export function mountModernApp(root: HTMLElement): void {
     if (activeNav !== 'map') openSection('map');
     else renderContextCard();
   });
+  mapRenderer.setOnEditorChange((msg) => {
+    if (msg) showToast(msg);
+    if (editorOpen) renderEditorDock();
+  });
   mapRenderer.setTheme(theme);
   mapRenderer.setSelectedCity(selectedCityId);
+
+  function toggleMapEditor(open: boolean): void {
+    editorOpen = open;
+    modernShell.classList.toggle('editor-active', open);
+    editorDock.classList.toggle('open', open);
+    editorDock.setAttribute('aria-hidden', open ? 'false' : 'true');
+    if (open) {
+      closeContextCard();
+      openSection('map');
+      mapRenderer.setEditorMode(editorMode);
+      mapRenderer.setEditorRoadClass(editorAddClass);
+      renderEditorDock();
+      showToast('🛠️ Harita Editörü açıldı');
+    } else {
+      mapRenderer.setEditorMode(null);
+      showToast('Harita Editörü kapatıldı');
+    }
+  }
+
+  function renderEditorDock(): void {
+    if (!editorOpen) return;
+    const stats = mapRenderer.getEditorStats();
+    const selRoad = mapRenderer.getSelectedEditorRoad();
+    const selCity = mapRenderer.getSelectedEditorCity();
+
+    let subHtml = '';
+    if (editorMode === 'move_city' || editorMode === 'add_city') {
+      const modeHint =
+        editorMode === 'add_city'
+          ? 'Haritada boş bir yere tıklayın → yeni şehir/sınır kapısı eklenir.'
+          : 'Şehri sürükleyip taşıyın veya tıklayıp adını / sınır kapısı durumunu düzenleyin.';
+      if (selCity) {
+        subHtml = `
+          <div class="editor-subrow">
+            <input id="ed-city-name" class="editor-input" style="flex:1; min-width:130px;" value="${selCity.name.replace(/"/g, '&quot;')}" placeholder="Şehir adı" />
+            <button class="btn primary" data-ed-save-city="1">💾 Adı Kaydet</button>
+            <button class="btn danger" data-ed-del-city="1">🗑️ Sil</button>
+          </div>
+          <div class="editor-subrow">
+            <div class="filter-row">
+              <button class="filter-btn ${selCity.isBorder ? 'active' : ''}" data-ed-toggle-border="1">🛂 Sınır Kapısı ${selCity.isBorder ? '✓' : ''}</button>
+              <button class="filter-btn ${selCity.isPort ? 'active' : ''}" data-ed-toggle-port="1">⚓ Liman ${selCity.isPort ? '✓' : ''}</button>
+            </div>
+            <div class="filter-row">
+              <span class="muted" style="font-size:11px;">Önem:</span>
+              ${[1, 2, 3, 4, 5]
+                .map(
+                  (w) =>
+                    `<button class="filter-btn ${selCity.economyWeight === w ? 'active' : ''}" style="min-height:28px; padding:2px 8px;" data-ed-city-weight="${w}">${w}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+        `;
+      } else {
+        subHtml = `<div class="muted">${modeHint}</div>`;
+      }
+    } else if (editorMode === 'delete_road') {
+      subHtml = `<div class="muted">Silmek istediğiniz yolun üzerine doğrudan tıklayın / dokunun.</div>`;
+    } else if (editorMode === 'add_road') {
+      subHtml = `
+        <div class="editor-subrow">
+          <div class="filter-row">
+            <button class="filter-btn ${editorAddClass === 'highway' ? 'active' : ''}" data-ed-add-cls="highway">🟢 Otoyol</button>
+            <button class="filter-btn ${editorAddClass === 'divided' ? 'active' : ''}" data-ed-add-cls="divided">🔴 2 Şerit</button>
+            <button class="filter-btn ${editorAddClass === 'mountain' ? 'active' : ''}" data-ed-add-cls="mountain">⚫ Tek Şerit</button>
+          </div>
+          <span class="muted">1. şehre dokun → 2. şehre dokun</span>
+        </div>
+      `;
+    } else if (editorMode === 'edit_road') {
+      if (selRoad) {
+        const fromName = mapRenderer.getEditorCityName(selRoad.from);
+        const toName = mapRenderer.getEditorCityName(selRoad.to);
+        subHtml = `
+          <div class="editor-subrow">
+            <strong style="font-size:12.5px;">${fromName} – ${toName}</strong>
+            <div class="filter-row">
+              <button class="filter-btn ${selRoad.roadClass === 'highway' ? 'active' : ''}" data-ed-sel-cls="highway">🟢 Otoyol</button>
+              <button class="filter-btn ${selRoad.roadClass === 'divided' ? 'active' : ''}" data-ed-sel-cls="divided">🔴 2 Şerit</button>
+              <button class="filter-btn ${selRoad.roadClass === 'mountain' ? 'active' : ''}" data-ed-sel-cls="mountain">⚫ Tek Şerit</button>
+            </div>
+          </div>
+          <div class="editor-subrow">
+            <input id="ed-road-km" class="editor-input" type="number" min="10" max="1500" style="width:74px;" value="${selRoad.distanceKm}" title="Mesafe (km)" />
+            <input id="ed-road-pass" class="editor-input" style="flex:1; min-width:100px;" value="${(selRoad.passName ?? '').replace(/"/g, '&quot;')}" placeholder="Geçit adı (opsiyonel)" />
+            <button class="btn primary" data-ed-save-road="1">💾</button>
+          </div>
+          <div class="editor-subrow">
+            <button class="btn" data-ed-add-wp="1">➕ Kıvrım Noktası</button>
+            <button class="btn" data-ed-rem-wp="1">➖ Son Nokta</button>
+            <button class="btn danger" data-ed-del-sel="1">🗑️ Yolu Sil</button>
+          </div>
+        `;
+      } else {
+        subHtml = `<div class="muted">Düzeltmek istediğiniz yola tıklayın; çıkan sarı noktaları sürükleyip yolu bükün. Seçili yola tekrar tıklarsanız yeni kıvrım noktası eklenir.</div>`;
+      }
+    }
+
+    editorDock.innerHTML = `
+      <div class="row" style="flex-wrap:wrap; gap:6px;">
+        <strong style="font-size:12.5px; color:var(--accent);">🛠️ Editör (${stats.cities} İl • ${stats.roads} Yol • ${stats.borders} Sınır)</strong>
+        <div class="row" style="gap:4px;">
+          <button class="btn" style="min-height:30px; padding:3px 7px; font-size:11px;" data-ed-undo="1" ${mapRenderer.canUndoEditor() ? '' : 'disabled'} title="Geri Al (Ctrl+Z)">↩️ Geri</button>
+          <button class="btn" style="min-height:30px; padding:3px 7px; font-size:11px;" data-ed-import="1" title="JSON Yükle">📤 Yükle</button>
+          <button class="btn primary" style="min-height:30px; padding:3px 8px; font-size:11px;" data-ed-export="1">📥 İndir</button>
+          <button class="btn" style="min-height:30px; padding:3px 7px; font-size:11px;" data-ed-reset="1" title="Varsayılana Sıfırla">🔄</button>
+          <button class="sheet-close-btn" style="min-height:30px; padding:3px 8px; font-size:11px;" data-ed-close="1">✕</button>
+        </div>
+      </div>
+      <div class="editor-modes">
+        <button class="btn ${editorMode === 'edit_road' ? 'primary' : ''}" data-ed-mode="edit_road">〰️ Yol</button>
+        <button class="btn ${editorMode === 'add_road' ? 'primary' : ''}" data-ed-mode="add_road">➕ Yol</button>
+        <button class="btn ${editorMode === 'delete_road' ? 'primary' : ''}" data-ed-mode="delete_road">🗑️ Yol</button>
+        <button class="btn ${editorMode === 'move_city' ? 'primary' : ''}" data-ed-mode="move_city">📍 Şehir</button>
+        <button class="btn ${editorMode === 'add_city' ? 'primary' : ''}" data-ed-mode="add_city">➕ Şehir</button>
+      </div>
+      ${subHtml}
+    `;
+  }
+
+  editorDock.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+    if (!btn) return;
+    if (btn.dataset.edClose) {
+      toggleMapEditor(false);
+      return;
+    }
+    if (btn.dataset.edUndo) {
+      mapRenderer.undoEditor();
+      return;
+    }
+    if (btn.dataset.edImport) {
+      editorImportInput.click();
+      return;
+    }
+    if (btn.dataset.edMode) {
+      editorMode = btn.dataset.edMode as EditorMode;
+      mapRenderer.setEditorMode(editorMode);
+      sound.playClick();
+      renderEditorDock();
+      return;
+    }
+    if (btn.dataset.edSaveCity) {
+      const inp = document.getElementById('ed-city-name') as HTMLInputElement | null;
+      if (inp && inp.value.trim()) {
+        mapRenderer.updateSelectedCity({ name: inp.value.trim() });
+      }
+      return;
+    }
+    if (btn.dataset.edDelCity) {
+      mapRenderer.deleteSelectedCity();
+      renderEditorDock();
+      return;
+    }
+    if (btn.dataset.edToggleBorder) {
+      const c = mapRenderer.getSelectedEditorCity();
+      if (c) mapRenderer.updateSelectedCity({ isBorder: !c.isBorder });
+      return;
+    }
+    if (btn.dataset.edTogglePort) {
+      const c = mapRenderer.getSelectedEditorCity();
+      if (c) mapRenderer.updateSelectedCity({ isPort: !c.isPort });
+      return;
+    }
+    if (btn.dataset.edCityWeight) {
+      mapRenderer.updateSelectedCity({ economyWeight: Number(btn.dataset.edCityWeight) });
+      return;
+    }
+    if (btn.dataset.edAddCls) {
+      editorAddClass = btn.dataset.edAddCls as RoadClass;
+      mapRenderer.setEditorRoadClass(editorAddClass);
+      renderEditorDock();
+      return;
+    }
+    if (btn.dataset.edSelCls) {
+      mapRenderer.updateSelectedRoad({ roadClass: btn.dataset.edSelCls as RoadClass });
+      renderEditorDock();
+      return;
+    }
+    if (btn.dataset.edSaveRoad) {
+      const kmInp = document.getElementById('ed-road-km') as HTMLInputElement | null;
+      const passInp = document.getElementById('ed-road-pass') as HTMLInputElement | null;
+      mapRenderer.updateSelectedRoad({
+        distanceKm: kmInp ? Number(kmInp.value) : undefined,
+        passName: passInp ? passInp.value : undefined,
+      });
+      return;
+    }
+    if (btn.dataset.edAddWp) {
+      mapRenderer.addWaypointToSelectedRoad();
+      return;
+    }
+    if (btn.dataset.edRemWp) {
+      mapRenderer.removeLastWaypointFromSelectedRoad();
+      return;
+    }
+    if (btn.dataset.edDelSel) {
+      mapRenderer.deleteSelectedRoad();
+      renderEditorDock();
+      return;
+    }
+    if (btn.dataset.edReset) {
+      mapRenderer.resetEditorMap();
+      renderEditorDock();
+      return;
+    }
+    if (btn.dataset.edExport) {
+      const json = mapRenderer.exportEditorJson();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'anadolu-harita-duzenleme.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('📥 anadolu-harita-duzenleme.json indirildi!');
+    }
+  });
+
+  editorImportInput.addEventListener('change', async () => {
+    const file = editorImportInput.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const ok = mapRenderer.importEditorJson(text);
+    if (!ok) showToast('JSON dosyası geçersiz.');
+    editorImportInput.value = '';
+  });
 
   async function refreshSaveList(): Promise<void> {
     try {
@@ -1394,6 +1634,7 @@ export function mountModernApp(root: HTMLElement): void {
             <span class="muted">Kritik uyarıda oyunu duraklat</span>
             <input type="checkbox" id="auto-pause-toggle" ${state.autoPauseOnCritical ? 'checked' : ''} />
           </label>
+          <button id="open-map-editor" class="btn primary">🛠️ Harita Editörünü Aç (Yol/Şehir Düzenle)</button>
           <button id="pwa-install" class="btn primary" style="display:${deferredInstallPrompt ? 'inline-flex' : 'none'};">📲 Uygulamayı Cihaza Kur</button>
         </div>
       `;
@@ -1638,6 +1879,10 @@ export function mountModernApp(root: HTMLElement): void {
       const enabled = sound.toggle();
       showToast(enabled ? 'Sesler açıldı.' : 'Sesler kapatıldı.');
       renderSheet();
+      return;
+    }
+    if (el.id === 'open-map-editor') {
+      toggleMapEditor(true);
       return;
     }
     if (el.id === 'pwa-install' && deferredInstallPrompt) {
@@ -2060,6 +2305,11 @@ export function mountModernApp(root: HTMLElement): void {
   window.addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     const key = e.key.toLowerCase();
+    if (editorOpen && (e.ctrlKey || e.metaKey) && key === 'z') {
+      e.preventDefault();
+      mapRenderer.undoEditor();
+      return;
+    }
     if (e.code === 'Space') {
       e.preventDefault();
       state.speed = state.speed === 0 ? lastNonZeroSpeed : 0;
@@ -2130,5 +2380,8 @@ export function mountModernApp(root: HTMLElement): void {
 
   void refreshSaveList();
   renderHud();
+  if (new URLSearchParams(window.location.search).get('editor') === '1') {
+    toggleMapEditor(true);
+  }
   requestAnimationFrame(loop);
 }

@@ -30,7 +30,8 @@ import { generateSpotJob } from '../src/sim/market';
 import { findRoute } from '../src/sim/routing';
 
 describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () => {
-  it('tüm 41 şehir birbiriyle bağlantılıdır', () => {
+  it('tüm 81 il birbiriyle bağlantılıdır', () => {
+    expect(CITIES.length).toBe(81);
     for (const city of CITIES) {
       expect(findRoute('ankara', city.id)).not.toBeNull();
     }
@@ -38,7 +39,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
   it('kapalı kış geçidi olduğunda Dijkstra alternatif rotadan dolaşır (M5)', () => {
     const normal = findRoute('sakarya', 'ankara');
-    const detour = findRoute('sakarya', 'ankara', new Set(['sak-bol']));
+    const detour = findRoute('sakarya', 'ankara', new Set(['duz-bol', 'duz-bol-d']));
     expect(normal).not.toBeNull();
     expect(detour).not.toBeNull();
     expect(normal!.pathCityIds).toContain('bolu');
