@@ -1,0 +1,2134 @@
+import { ACHIEVEMENTS, ACHIEVEMENT_MAP } from '../data/achievements';
+import { CITIES, CITY_MAP } from '../data/cities';
+import { TENDER_TEMPLATES } from '../data/competition';
+import {
+  DRIVER_CERTS,
+  DRIVER_CERT_MAP,
+  ECONOMY,
+  GARAGE_LEVELS,
+  LOAN_PACKAGES,
+  LOAN_PACKAGE_MAP,
+  TRAILER_REQUIRED_CERT,
+} from '../data/economy';
+import { TRAILER_MODELS, TRAILER_MODEL_MAP, TRUCK_MODELS, TRUCK_MODEL_MAP } from '../data/fleet';
+import { t } from '../i18n';
+import { TurkeyMapRenderer, type MapTheme } from '../render/mapRenderer';
+import {
+  deserializeState,
+  listSaveSlots,
+  loadFromSlot,
+  saveToSlot,
+  serializeState,
+  type SaveSlotMeta,
+} from '../save/storage';
+import {
+  acceptContract,
+  assignDriver,
+  attachTrailer,
+  buyTrailer,
+  buyTruck,
+  detachTrailer,
+  dispatchCargoJob,
+  dispatchContractTrip,
+  dispatchDeadhead,
+  dispatchTenderTrip,
+  dispatchTractorOnlyJob,
+  enterTender,
+  fireBranchManager,
+  foundCompany,
+  getBranchCapacity,
+  getBranchTruckCount,
+  hireBranchManager,
+  hireDriver,
+  openBranch,
+  payOverdueLoanInstallment,
+  repayLoanEarly,
+  setBranchManagerMode,
+  startFreelanceJob,
+  takeLoan,
+  trainDriver,
+  transferDriver,
+  unassignDriver,
+  upgradeBranchGarage,
+} from '../sim/actions';
+import { computeForecast, computeLiveAlerts, computeMarketShare } from '../sim/analytics';
+import { createInitialState, runBranchManagers, stepSimulation } from '../sim/engine';
+import { findRoute } from '../sim/routing';
+import type {
+  ActiveTrip,
+  DriverCert,
+  GameState,
+  GarageLevel,
+  LoanPackageId,
+  ManagerMode,
+  SpeedMultiplier,
+  TrailerType,
+} from '../sim/types';
+import { renderBalanceChart, renderRevenueExpenseChart } from './charts';
+import { sound } from './sound';
+
+type NavSection = 'map' | 'jobs' | 'fleet' | 'company' | 'menu';
+type JobsSubTab = 'spot' | 'contracts' | 'tenders';
+type FleetSubTab = 'trips' | 'trucks' | 'trailers' | 'drivers' | 'shop';
+type CompanySubTab = 'branches' | 'overview' | 'bank' | 'market';
+type MenuSubTab = 'profile' | 'alerts' | 'saves' | 'achievements' | 'settings';
+type JobFilterMode = 'all' | 'freelance' | 'tractor_only' | 'full_fleet';
+type JobSortKey = 'reward' | 'distance' | 'rate';
+type SortDir = 'desc' | 'asc';
+
+export function mountModernApp(root: HTMLElement): void {
+  let theme: MapTheme = (localStorage.getItem('al_theme') as MapTheme) ?? 'dark';
+  document.documentElement.dataset.theme = theme;
+
+  let state: GameState = createInitialState(2026);
+  let activeNav: NavSection = 'map';
+  let jobsSubTab: JobsSubTab = 'spot';
+  let fleetSubTab: FleetSubTab = 'trips';
+  let companySubTab: CompanySubTab = 'branches';
+  let menuSubTab: MenuSubTab = 'profile';
+  let jobFilter: JobFilterMode = 'all';
+  let jobSortKey: JobSortKey = 'reward';
+  let jobSortDir: SortDir = 'desc';
+  let selectedCityId: string = state.drivers['player'].cityId;
+  let deliveryBranchId = '';
+  let lastNonZeroSpeed: SpeedMultiplier = 1;
+  let saveSlots: SaveSlotMeta[] = [];
+  let lastAutoSaveWeek = 0;
+  let autoSaveIndex = 0;
+  let isPointerDownInSheet = false;
+  let playerFocusedOnce = false;
+  let busDestCityId = 'ankara';
+  let deferredInstallPrompt: { prompt: () => Promise<void> } | null = null;
+  let contextTarget: { type: 'city'; cityId: string } | { type: 'trip'; tripId: string } | null = null;
+  let followTripId: string | null = null;
+
+  const speeds: SpeedMultiplier[] = [0, 1, 2, 4, 8, 16, 32];
+
+  root.innerHTML = `
+    <div class="modern-shell">
+      <div id="map-stage" class="map-stage">
+        <div id="map-root" style="width:100%; height:100%;"></div>
+      </div>
+
+      <header class="hud-top">
+        <div class="hud-bar">
+          <div class="hud-row">
+            <div class="hud-identity">
+              <span id="hud-company" class="hud-title">Serbest Şoför</span>
+              <span id="hud-date" class="hud-date"></span>
+            </div>
+            <div id="hud-chips" class="hud-chips"></div>
+          </div>
+          <div class="hud-speed-strip">
+            <div id="speed-pills" class="speed-pills"></div>
+            <button id="hud-trips-pill" class="hud-trip-pill" style="display:none;"></button>
+          </div>
+        </div>
+        <div id="critical-pill" class="critical-pill hidden"></div>
+      </header>
+
+      <div class="map-controls">
+        <button id="zoom-in" class="map-ctrl-btn" title="Yakınlaştır">+</button>
+        <button id="zoom-out" class="map-ctrl-btn" title="Uzaklaştır">−</button>
+        <button id="zoom-fit" class="map-ctrl-btn" title="Türkiye'yi Ortala">⌖</button>
+        <button id="focus-player" class="map-ctrl-btn" title="Ana Şoföre Odaklan">👤</button>
+      </div>
+
+      <div id="map-legend" class="map-legend collapsed">
+        <div id="legend-toggle" class="row" style="cursor:pointer; gap:10px;">
+          <strong style="color:var(--text-main);">🗺️ Gösterge</strong>
+        </div>
+        <div class="legend-body" style="margin-top:6px; line-height:1.5;">
+          <div>★ Merkez • S1-S3 Şube • ⚡ Müdür</div>
+          <div>👤 Ana Şoför • 👷 İşçi</div>
+          <div><span style="color:#fb923c;">━</span> Otoyol • <span style="color:#f87171;">━</span> Bölünmüş • <span style="color:#ca8a04;">┄</span> Geçit</div>
+          <div>! Ön Uyarı • ❄ Kar/Tipi • ✕ Kapalı</div>
+        </div>
+      </div>
+
+      <div id="context-card" class="context-card" aria-hidden="true"></div>
+      <div id="confirm-overlay" class="confirm-overlay" aria-hidden="true"></div>
+
+      <div id="sheet-backdrop" class="sheet-backdrop"></div>
+      <section id="sheet-drawer" class="sheet-drawer" aria-hidden="true">
+        <div class="sheet-header">
+          <span id="sheet-title" class="sheet-title">İşler</span>
+          <button id="sheet-close" class="sheet-close-btn">✕ Harita</button>
+        </div>
+        <div id="sheet-body" class="sheet-body"></div>
+      </section>
+
+      <nav id="bottom-nav" class="bottom-nav">
+        <button class="nav-item active" data-nav="map">
+          <span class="nav-icon">🗺️</span>
+          <span>Harita</span>
+        </button>
+        <button class="nav-item" data-nav="jobs">
+          <span class="nav-icon">📦</span>
+          <span>İşler</span>
+        </button>
+        <button class="nav-item" data-nav="fleet" id="nav-fleet-btn">
+          <span class="nav-icon">🚛</span>
+          <span>Filo</span>
+        </button>
+        <button class="nav-item" data-nav="company">
+          <span class="nav-icon">🏢</span>
+          <span>Şirket</span>
+        </button>
+        <button class="nav-item" data-nav="menu" id="nav-menu-btn">
+          <span class="nav-icon">☰</span>
+          <span>Menü</span>
+        </button>
+      </nav>
+
+      <div id="toast" class="toast"></div>
+      <input id="import-file" type="file" accept=".json" style="display:none;" />
+    </div>
+  `;
+
+  const hudCompany = document.getElementById('hud-company')!;
+  const hudDate = document.getElementById('hud-date')!;
+  const hudChips = document.getElementById('hud-chips')!;
+  const speedPills = document.getElementById('speed-pills')!;
+  const hudTripsPill = document.getElementById('hud-trips-pill') as HTMLButtonElement;
+  const criticalPill = document.getElementById('critical-pill')!;
+  const sheetBackdrop = document.getElementById('sheet-backdrop')!;
+  const sheetDrawer = document.getElementById('sheet-drawer')!;
+  const sheetTitle = document.getElementById('sheet-title')!;
+  const sheetBody = document.getElementById('sheet-body')!;
+  const contextCard = document.getElementById('context-card')!;
+  const confirmOverlay = document.getElementById('confirm-overlay')!;
+  const modernShell = root.querySelector('.modern-shell')!;
+  let pendingConfirmAction: (() => void) | null = null;
+
+  function estimateCargoWeightTons(
+    trailerType: TrailerType | null,
+    cargoName: string,
+    distanceKm: number
+  ): number {
+    if (!trailerType) return 0;
+    const ranges: Record<TrailerType, [number, number]> = {
+      curtainsider: [16, 24],
+      reefer: [15, 22],
+      tipper: [23, 28],
+      tanker: [21, 26],
+      lowbed: [28, 42],
+    };
+    const [min, max] = ranges[trailerType] ?? [16, 24];
+    let hash = Math.round(distanceKm);
+    for (let i = 0; i < cargoName.length; i += 1) {
+      hash = (hash * 31 + cargoName.charCodeAt(i)) % 997;
+    }
+    return min + (hash % (max - min + 1));
+  }
+
+  function closeConfirmModal(): void {
+    pendingConfirmAction = null;
+    confirmOverlay.classList.remove('open');
+    confirmOverlay.setAttribute('aria-hidden', 'true');
+  }
+
+  function askDispatchConfirm(opts: {
+    title: string;
+    route: string;
+    details: string;
+    rewardText: string;
+    onConfirm: () => void;
+  }): void {
+    pendingConfirmAction = opts.onConfirm;
+    confirmOverlay.innerHTML = `
+      <div class="confirm-modal" role="dialog" aria-modal="true">
+        <div class="row">
+          <strong style="font-size:15px;">${opts.title}</strong>
+          <button class="sheet-close-btn" style="min-height:30px; padding:3px 9px;" data-confirm-cancel="1">✕</button>
+        </div>
+        <div class="card">
+          <strong class="card-title">${opts.route}</strong>
+          <div class="muted">${opts.details}</div>
+          <strong style="color:var(--accent); font-size:14px;">${opts.rewardText}</strong>
+        </div>
+        <div class="confirm-actions">
+          <button class="btn" data-confirm-cancel="1">İptal</button>
+          <button class="btn primary" data-confirm-ok="1">✅ Seferi Başlat</button>
+        </div>
+      </div>
+    `;
+    confirmOverlay.classList.add('open');
+    confirmOverlay.setAttribute('aria-hidden', 'false');
+  }
+  const bottomNav = document.getElementById('bottom-nav')!;
+  const navFleetBtn = document.getElementById('nav-fleet-btn')!;
+  const navMenuBtn = document.getElementById('nav-menu-btn')!;
+  const toastEl = document.getElementById('toast')!;
+  const importInput = document.getElementById('import-file') as HTMLInputElement;
+
+  let toastTimer: number | undefined;
+  function showToast(msg: string, durationMs = 2400): void {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => toastEl.classList.remove('show'), durationMs);
+  }
+
+  function toggleTheme(): void {
+    theme = theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('al_theme', theme);
+    mapRenderer.setTheme(theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#0f172a' : '#e2e8f0');
+    sound.playClick();
+    renderHud();
+    if (activeNav !== 'map') renderSheet();
+  }
+
+  function closeContextCard(): void {
+    contextTarget = null;
+    followTripId = null;
+    mapRenderer.setFollowTrip(null);
+    contextCard.classList.remove('open');
+    contextCard.setAttribute('aria-hidden', 'true');
+    modernShell.classList.remove('has-context');
+  }
+
+  function renderContextCard(): void {
+    if (!contextTarget || activeNav !== 'map') {
+      contextCard.classList.remove('open');
+      contextCard.setAttribute('aria-hidden', 'true');
+      modernShell.classList.remove('has-context');
+      return;
+    }
+
+    if (contextTarget.type === 'trip') {
+      const tr = state.activeTrips[contextTarget.tripId];
+      if (!tr) {
+        closeContextCard();
+        return;
+      }
+      const pct = Math.min(100, Math.round((tr.traveledKm / tr.totalDistanceKm) * 100));
+      const remKm = Math.max(0, Math.round(tr.totalDistanceKm - tr.traveledKm));
+      const etaHours = Math.max(1, Math.ceil(remKm / Math.max(tr.avgSpeedKmh, 20)));
+      const totalEtaHours = Math.max(1, Math.ceil(tr.totalDistanceKm / Math.max(tr.avgSpeedKmh, 20)));
+      const drv = state.drivers[tr.driverId];
+      const trk = tr.truckId ? state.trucks[tr.truckId] : null;
+      const isFollowing = followTripId === tr.id;
+      const isLoading = tr.loadingHoursRemaining > 0;
+      const isResting = Boolean(drv && drv.restHoursRemaining > 0 && tr.kind !== 'driver_transfer');
+      const currentSpeedKmh = isLoading || isResting ? 0 : Math.round(tr.avgSpeedKmh);
+      const driverStatusText = isLoading
+        ? `📦 Yükleniyor (${tr.loadingHoursRemaining.toFixed(1)}s)`
+        : isResting
+          ? `😴 Mola (${Math.ceil(drv!.restHoursRemaining)}s)`
+          : tr.kind === 'driver_transfer'
+            ? '🚌 Yolculukta'
+            : '🟢 Sürüşte';
+      const weightTons =
+        tr.kind === 'deadhead' || tr.kind === 'driver_transfer'
+          ? 0
+          : estimateCargoWeightTons(tr.trailerType, tr.cargoName, tr.totalDistanceKm);
+
+      contextCard.innerHTML = `
+        <div class="row">
+          <span class="trip-badge">${getTripKindLabel(tr)}</span>
+          <div class="row" style="gap:6px;">
+            <strong style="font-size:12.5px;">%${pct} • ${remKm} km</strong>
+            <button class="sheet-close-btn" style="min-height:30px; padding:3px 9px;" data-ctx-close="1">✕</button>
+          </div>
+        </div>
+        <div class="row">
+          <strong class="card-title">${CITY_MAP[tr.originCityId]?.name} → ${CITY_MAP[tr.destCityId]?.name}</strong>
+          ${tr.reward > 0 ? `<strong style="color:var(--accent); font-size:13.5px;">${tr.reward.toLocaleString('tr-TR')} ₺</strong>` : ''}
+        </div>
+        <div class="muted">
+          ${tr.cargoName} • 👤 ${drv?.name ?? '-'}${trk ? ` • ${TRUCK_MODEL_MAP[trk.modelId]?.name ?? trk.modelId}` : ''}
+        </div>
+        <div class="trip-meta-grid">
+          <div class="trip-meta-item">
+            <span class="trip-meta-label">Yük Ağırlığı</span>
+            <span class="trip-meta-val">${weightTons > 0 ? `⚖️ ${weightTons} ton` : 'Boş / Yolcu'}</span>
+          </div>
+          <div class="trip-meta-item">
+            <span class="trip-meta-label">Seyahat Süresi (Oyun)</span>
+            <span class="trip-meta-val">🕒 Kalan ~${etaHours}s / ${totalEtaHours}s</span>
+          </div>
+          <div class="trip-meta-item">
+            <span class="trip-meta-label">Tır Hızı</span>
+            <span class="trip-meta-val">⚡ ${currentSpeedKmh} km/s</span>
+          </div>
+          <div class="trip-meta-item">
+            <span class="trip-meta-label">Şoför Durumu</span>
+            <span class="trip-meta-val">${driverStatusText}</span>
+          </div>
+        </div>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        <div class="context-actions">
+          <button class="btn ${isFollowing ? 'primary' : ''}" data-ctx-follow="${tr.id}">${isFollowing ? '🎯 Takip Ediliyor' : '🎯 Takip Et'}</button>
+          <button class="btn" data-ctx-trips="1">🛣️ Tüm Seferler</button>
+        </div>
+      `;
+    } else {
+      const cityId = contextTarget.cityId;
+      const city = CITY_MAP[cityId];
+      if (!city) {
+        closeContextCard();
+        return;
+      }
+      const branch = state.branches[cityId];
+      const jobsCount = Object.values(state.marketJobs).filter((j) => j.originCityId === cityId).length;
+      const idleTrucks = Object.values(state.trucks).filter((t) => t.cityId === cityId && !t.activeTripId).length;
+      const player = state.drivers['player'];
+      const canBusHere = !player.activeTripId && !player.assignedTruckId && player.cityId !== cityId;
+      const busRoute = canBusHere ? findRoute(player.cityId, cityId) : null;
+      const busCost = busRoute
+        ? Math.round(ECONOMY.driverTransferCostBase + busRoute.totalDistanceKm * ECONOMY.driverTransferCostPerKm)
+        : 0;
+      const branchText = branch
+        ? `${branch.isHq ? '★ Ana Merkez' : '🏢 Şube'} Sv.${branch.garageLevel}${branch.managerId ? ' (⚡ Oto Müdür)' : ''}`
+        : 'Şube Yok';
+
+      contextCard.innerHTML = `
+        <div class="row">
+          <div>
+            <strong class="card-title">📍 ${city.name}</strong>
+            <div class="muted">${branchText}</div>
+          </div>
+          <button class="sheet-close-btn" style="min-height:30px; padding:3px 9px;" data-ctx-close="1">✕</button>
+        </div>
+        <div class="row" style="font-size:12.5px;">
+          <span>📦 <strong>${jobsCount}</strong> Uygun İlan</span>
+          <span>🚛 <strong>${idleTrucks}</strong> Boş Çekici</span>
+          ${city.isBorder ? '<span class="badge warn">Sınır Kapısı</span>' : ''}
+        </div>
+        <div class="context-actions">
+          <button class="btn primary" data-ctx-jobs="${cityId}">📦 Yükleri Gör (${jobsCount})</button>
+          ${
+            canBusHere && busRoute
+              ? `<button class="btn" data-ctx-bus="${cityId}" ${state.money < busCost ? 'disabled' : ''}>🚌 Git (${busCost.toLocaleString('tr-TR')} ₺)</button>`
+              : state.companyName && !branch
+                ? `<button class="btn" data-ctx-branch="${cityId}" ${state.money < ECONOMY.branchOpenCost ? 'disabled' : ''}>🏢 Şube Aç</button>`
+                : ''
+          }
+        </div>
+      `;
+    }
+
+    contextCard.classList.add('open');
+    contextCard.setAttribute('aria-hidden', 'false');
+    modernShell.classList.add('has-context');
+  }
+
+  function openSection(section: NavSection): void {
+    activeNav = section;
+    bottomNav.querySelectorAll<HTMLButtonElement>('.nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.nav === activeNav);
+    });
+
+    const isSheetOpen = activeNav !== 'map';
+    sheetDrawer.classList.toggle('open', isSheetOpen);
+    sheetBackdrop.classList.toggle('open', isSheetOpen);
+    sheetDrawer.setAttribute('aria-hidden', isSheetOpen ? 'false' : 'true');
+
+    if (isSheetOpen) {
+      contextCard.classList.remove('open');
+      modernShell.classList.remove('has-context');
+      renderSheet();
+    } else if (contextTarget) {
+      renderContextCard();
+    }
+  }
+
+  const mapRenderer = new TurkeyMapRenderer(document.getElementById('map-root')!, (cityId) => {
+    selectedCityId = cityId;
+    playerFocusedOnce = false;
+    followTripId = null;
+    mapRenderer.setFollowTrip(null);
+    if (activeNav !== 'map') {
+      renderSheet();
+      showToast(`${CITY_MAP[cityId]?.name ?? cityId} seçildi`);
+    } else {
+      contextTarget = { type: 'city', cityId };
+      sound.playClick();
+      renderContextCard();
+    }
+  });
+  mapRenderer.setOnTripSelect((tripId) => {
+    contextTarget = { type: 'trip', tripId };
+    sound.playClick();
+    if (activeNav !== 'map') openSection('map');
+    else renderContextCard();
+  });
+  mapRenderer.setTheme(theme);
+  mapRenderer.setSelectedCity(selectedCityId);
+
+  async function refreshSaveList(): Promise<void> {
+    try {
+      saveSlots = await listSaveSlots();
+    } catch {
+      saveSlots = [];
+    }
+    if (activeNav === 'menu' && menuSubTab === 'saves') renderSheet();
+  }
+
+  async function triggerAutoSave(): Promise<void> {
+    autoSaveIndex = (autoSaveIndex % 3) + 1;
+    try {
+      await saveToSlot(`auto_${autoSaveIndex}`, 'auto', `Otomatik Kayıt #${autoSaveIndex}`, state);
+      await refreshSaveList();
+    } catch {
+      // IndexedDB erişilemezse sessiz geç
+    }
+  }
+
+  function ensureDeliveryBranch(): string {
+    const branchIds = Object.keys(state.branches);
+    if (branchIds.length === 0) return '';
+    if (!deliveryBranchId || !state.branches[deliveryBranchId]) {
+      deliveryBranchId = state.hqCityId ?? branchIds[0];
+    }
+    return deliveryBranchId;
+  }
+
+  function renderHud(): void {
+    const c = state.calendar;
+    const dateStr = `${String(c.day).padStart(2, '0')}.${String(c.month).padStart(2, '0')}.${c.year} • ${String(Math.floor(c.hour)).padStart(2, '0')}:00`;
+    hudCompany.textContent = `${state.gameMode === 'test' ? '🧪 ' : ''}${state.companyName ?? 'Serbest Şoför'}`;
+    hudDate.textContent = dateStr;
+
+    const alerts = computeLiveAlerts(state);
+    const critAlerts = alerts.filter((a) => a.severity === 'critical');
+    const warnCount = alerts.filter((a) => a.severity === 'warning').length;
+    const moneyClass = state.money < 0 ? 'danger' : '';
+    const alertClass = critAlerts.length > 0 ? 'danger' : warnCount > 0 ? 'warning' : '';
+
+    hudChips.innerHTML = `
+      <button class="hud-chip ${moneyClass}" data-hud-jump="company:overview">💰 ${Math.round(state.money).toLocaleString('tr-TR')} ₺</button>
+      <button class="hud-chip" data-hud-jump="company:overview">⛽ ${state.fuelPricePerLiter.toFixed(1)}₺ ${state.fuelTrend === 'rising' ? '↗' : state.fuelTrend === 'falling' ? '↘' : '→'}</button>
+      <button class="hud-chip ${alertClass}" data-hud-jump="menu:alerts">🔔 ${alerts.length}</button>
+      <button class="hud-theme-btn" data-hud-theme="1" title="Aydınlık / Karanlık Mod">${theme === 'dark' ? '☀️' : '🌙'}</button>
+    `;
+
+    speedPills.innerHTML = speeds
+      .map(
+        (s) =>
+          `<button class="speed-pill ${state.speed === s ? 'active' : ''}" data-speed="${s}">${s === 0 ? '⏸' : `${s}x`}</button>`
+      )
+      .join('');
+
+    const activeTripsCount = Object.keys(state.activeTrips).length;
+    if (activeTripsCount > 0) {
+      hudTripsPill.style.display = 'inline-flex';
+      hudTripsPill.textContent = `🚛 ${activeTripsCount} Sefer`;
+    } else {
+      hudTripsPill.style.display = 'none';
+    }
+
+    const fleetBadge = navFleetBtn.querySelector('.nav-badge');
+    if (activeTripsCount > 0) {
+      if (fleetBadge) {
+        fleetBadge.textContent = String(activeTripsCount);
+      } else {
+        navFleetBtn.insertAdjacentHTML('beforeend', `<span class="nav-badge">${activeTripsCount}</span>`);
+      }
+    } else if (fleetBadge) {
+      fleetBadge.remove();
+    }
+
+    const menuBadge = navMenuBtn.querySelector('.nav-badge');
+    if (critAlerts.length > 0) {
+      if (menuBadge) {
+        menuBadge.textContent = String(critAlerts.length);
+      } else {
+        navMenuBtn.insertAdjacentHTML('beforeend', `<span class="nav-badge danger">${critAlerts.length}</span>`);
+      }
+    } else if (menuBadge) {
+      menuBadge.remove();
+    }
+
+    if (critAlerts.length > 0) {
+      criticalPill.classList.remove('hidden');
+      criticalPill.innerHTML = `
+        <span>⚠️ ${critAlerts[0].title}: ${critAlerts[0].message}</span>
+        <span style="text-decoration:underline; white-space:nowrap;">İncele</span>
+      `;
+    } else {
+      criticalPill.classList.add('hidden');
+    }
+  }
+
+  function renderOnboardingCard(): string {
+    if (state.onboardingDismissed) return '';
+    const steps = [
+      { done: state.stats.completedJobs >= 1, text: '1. İlk serbest seferini tamamla (İşler).' },
+      { done: Boolean(state.companyName), text: '2. Filo sekmesinden şirketini kur.' },
+      { done: Object.keys(state.trucks).length >= 1, text: '3. İlk çekicini satın al (gerekirse Banka kredisi).' },
+      { done: Object.values(state.trucks).some((tr) => Boolean(tr.driverId)), text: '4. Çekicine şoför ata ve sefere çık.' },
+      { done: Object.values(state.branches).some((b) => Boolean(b.managerId)), text: '5. Garajını Sv.2 yapıp Şube Müdürü ata.' },
+    ];
+    if (steps.every((s) => s.done)) return '';
+
+    return `
+      <div class="card onboarding-card">
+        <div class="row">
+          <strong style="font-size:13px; color:var(--accent);">🧭 Kariyer Rehberi</strong>
+          <button class="btn" style="min-height:30px; padding:4px 10px; font-size:11.5px;" data-dismiss-onboarding="1">Gizle</button>
+        </div>
+        ${steps
+          .map(
+            (s) =>
+              `<div style="font-size:12.5px; color:${s.done ? 'var(--text-muted)' : 'var(--text-main)'}; text-decoration:${s.done ? 'line-through' : 'none'};">${s.done ? '✅' : '⬜'} ${s.text}</div>`
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  function getTripKindLabel(tr: ActiveTrip): string {
+    if (tr.tenderId) return '🏛️ Büyük İhale';
+    if (tr.contractId) return '📑 Düzenli Kontrat';
+    if (tr.kind === 'company_cargo') return '📦 Tam Filo';
+    if (tr.kind === 'tractor_only') return '🚛 Çekici (Dorsesiz)';
+    if (tr.kind === 'freelance') return '📦 Serbest İş';
+    if (tr.kind === 'deadhead') return '🔄 Boş Nakil';
+    return '🚌 Otobüs Transferi';
+  }
+
+  function renderJobsSection(): string {
+    const subNav = `
+      <div class="subtabs-3">
+        <button class="btn ${jobsSubTab === 'spot' ? 'primary' : ''}" data-jobs-sub="spot">📦 Spot</button>
+        <button class="btn ${jobsSubTab === 'contracts' ? 'primary' : ''}" data-jobs-sub="contracts">📑 Kontrat (${Object.keys(state.activeContracts).length})</button>
+        <button class="btn ${jobsSubTab === 'tenders' ? 'primary' : ''}" data-jobs-sub="tenders">🏛️ İhale (${Object.keys(state.activeTenders).length})</button>
+      </div>
+    `;
+
+    if (jobsSubTab === 'tenders') {
+      if (!state.companyName) {
+        return `${subNav}<div class="card"><p class="muted">Büyük ihalelere katılmak için önce <strong>Filo</strong> bölümünden şirketini kurmalısın.</p></div>`;
+      }
+
+      const activeTendersHtml =
+        Object.values(state.activeTenders)
+          .map((tnd) => {
+            const daysLeft = Math.max(0, Math.ceil((tnd.deadlineTotalHours - state.calendar.totalHours) / 24));
+            const reqCert = TRAILER_REQUIRED_CERT[tnd.trailerType];
+            const readyTruck = Object.values(state.trucks).find((trk) => {
+              if (trk.cityId !== tnd.originCityId || trk.activeTripId || !trk.driverId || !trk.trailerId) return false;
+              const trl = state.trailers[trk.trailerId];
+              const drv = state.drivers[trk.driverId];
+              if (!trl || !drv || trl.type !== tnd.trailerType) return false;
+              return !reqCert || drv.certifications.includes(reqCert);
+            });
+            const canSend = Boolean(readyTruck) && tnd.completedTrips + tnd.inTransitTrips < tnd.requiredTrips;
+            return `
+              <div class="card">
+                <div class="row">
+                  <strong class="card-title">🏛️ ${tnd.title}</strong>
+                  <span class="badge">${tnd.completedTrips}/${tnd.requiredTrips} • ${daysLeft}g</span>
+                </div>
+                <div class="muted">
+                  ${tnd.clientName} • ${CITY_MAP[tnd.originCityId]?.name} → ${CITY_MAP[tnd.destCityId]?.name} (${TRAILER_MODEL_MAP[tnd.trailerType].name})<br/>
+                  Sefer: ${tnd.rewardPerTrip.toLocaleString('tr-TR')} ₺ • Prim: +${tnd.completionBonus.toLocaleString('tr-TR')} ₺
+                </div>
+                <button class="btn primary" data-dispatch-tender="${tnd.id}" data-tender-truck="${readyTruck?.id ?? ''}" ${canSend ? '' : 'disabled'}>
+                  ${canSend ? 'İhale Seferi Gönder' : `${CITY_MAP[tnd.originCityId]?.name}'da Uygun Tır Yok`}
+                </button>
+              </div>
+            `;
+          })
+          .join('') || '<p class="muted">Aktif büyük ihalen yok.</p>';
+
+      const truckCount = Object.keys(state.trucks).length;
+      const templatesHtml = TENDER_TEMPLATES.map((tpl) => {
+        const done = state.completedTenderTemplateIds.includes(tpl.id);
+        const active = Object.values(state.activeTenders).some((x) => x.templateId === tpl.id);
+        const reqCert = TRAILER_REQUIRED_CERT[tpl.trailerType];
+        const meetsRep = state.reputation >= tpl.minReputation;
+        const meetsFleet = truckCount >= tpl.minTrucks;
+        const canEnter =
+          !done && !active && meetsRep && meetsFleet && Object.keys(state.activeTenders).length < ECONOMY.maxActiveTenders;
+
+        return `
+          <div class="card">
+            <div class="row">
+              <strong class="card-title">${tpl.title}</strong>
+              <span class="badge">${done ? '✅ Tamamlandı' : active ? 'Aktif' : `${tpl.requiredTrips} Sefer / ${tpl.durationDays}g`}</span>
+            </div>
+            <div class="muted">
+              ${tpl.clientName} • ${CITY_MAP[tpl.originCityId]?.name} → ${CITY_MAP[tpl.destCityId]?.name}<br/>
+              Dorse: ${TRAILER_MODEL_MAP[tpl.trailerType].name}${reqCert ? ` (${DRIVER_CERT_MAP[reqCert].shortLabel})` : ''} • Prim: +${tpl.completionBonus.toLocaleString('tr-TR')} ₺
+            </div>
+            <div class="row">
+              <span class="muted">${tpl.minReputation} İtibar (${meetsRep ? '✓' : '✕'}) • ${tpl.minTrucks} Tır (${meetsFleet ? '✓' : '✕'})</span>
+              <button class="btn primary" data-enter-tender="${tpl.id}" ${canEnter ? '' : 'disabled'}>
+                ${done ? 'Tamamlandı' : active ? 'Aktif' : 'İhaleye Gir'}
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      return `${subNav}<strong class="card-title">Aktif İhaleler (${Object.keys(state.activeTenders).length}/${ECONOMY.maxActiveTenders})</strong>${activeTendersHtml}<strong class="card-title">Büyük Devlet & Sanayi İhaleleri</strong>${templatesHtml}`;
+    }
+
+    if (jobsSubTab === 'contracts') {
+      if (!state.companyName) {
+        return `${subNav}<div class="card"><p class="muted">Düzenli kontratlar için önce <strong>Filo</strong> bölümünden şirketini kurmalısın.</p></div>`;
+      }
+
+      const activeList =
+        Object.values(state.activeContracts)
+          .map((cnt) => {
+            const daysLeft = Math.max(0, Math.ceil((cnt.deadlineTotalHours - state.calendar.totalHours) / 24));
+            const reqCert = TRAILER_REQUIRED_CERT[cnt.trailerType];
+            const readyTruck = Object.values(state.trucks).find((trk) => {
+              if (trk.cityId !== cnt.originCityId || trk.activeTripId || !trk.driverId || !trk.trailerId) return false;
+              const trl = state.trailers[trk.trailerId];
+              const drv = state.drivers[trk.driverId];
+              if (!trl || !drv || trl.type !== cnt.trailerType) return false;
+              return !reqCert || drv.certifications.includes(reqCert);
+            });
+            const canSend = Boolean(readyTruck) && cnt.completedTrips + cnt.inTransitTrips < cnt.requiredTrips;
+
+            return `
+              <div class="card">
+                <div class="row">
+                  <strong class="card-title">${cnt.clientName}</strong>
+                  <span class="badge">${cnt.completedTrips}/${cnt.requiredTrips} • ${daysLeft}g</span>
+                </div>
+                <div class="muted">
+                  ${CITY_MAP[cnt.originCityId]?.name} → ${CITY_MAP[cnt.destCityId]?.name} • ${TRAILER_MODEL_MAP[cnt.trailerType].name}<br/>
+                  Sefer: ${cnt.rewardPerTrip.toLocaleString('tr-TR')} ₺ • Prim: +${cnt.completionBonus.toLocaleString('tr-TR')} ₺
+                </div>
+                <button class="btn primary" data-dispatch-contract="${cnt.id}" data-contract-truck="${readyTruck?.id ?? ''}" ${canSend ? '' : 'disabled'}>
+                  ${canSend ? 'Kontrat Seferi Gönder' : `${CITY_MAP[cnt.originCityId]?.name}'da Uygun Tır Yok`}
+                </button>
+              </div>
+            `;
+          })
+          .join('') || '<p class="muted">Aktif kontratın yok.</p>';
+
+      const offersList = Object.values(state.contractOffers)
+        .map((off) => {
+          const reqCert = TRAILER_REQUIRED_CERT[off.trailerType];
+          const locked = state.reputation < off.minReputation || Object.keys(state.activeContracts).length >= ECONOMY.maxActiveContracts;
+          return `
+            <div class="card">
+              <div class="row">
+                <strong class="card-title">${off.clientName}</strong>
+                <span class="badge">${off.requiredTrips} Sefer / ${off.durationDays}g</span>
+              </div>
+              <div class="muted">
+                ${CITY_MAP[off.originCityId]?.name} → ${CITY_MAP[off.destCityId]?.name} (${off.distanceKm} km) • ${TRAILER_MODEL_MAP[off.trailerType].name}${reqCert ? ` (${DRIVER_CERT_MAP[reqCert].shortLabel})` : ''}<br/>
+                Sefer: ${off.rewardPerTrip.toLocaleString('tr-TR')} ₺ • Prim: +${off.completionBonus.toLocaleString('tr-TR')} ₺
+              </div>
+              <div class="row">
+                <span class="muted">Min. İtibar: ${off.minReputation} (${state.reputation})</span>
+                <button class="btn primary" data-accept-contract="${off.id}" ${locked ? 'disabled' : ''}>İmzala</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      return `${subNav}<strong class="card-title">Aktif Kontratlar (${Object.keys(state.activeContracts).length}/${ECONOMY.maxActiveContracts})</strong>${activeList}<strong class="card-title">Yeni Teklifler</strong>${offersList}`;
+    }
+
+    const player = state.drivers['player'];
+    const cityName = CITY_MAP[selectedCityId]?.name ?? selectedCityId;
+    const fullFleetTrucks = Object.values(state.trucks).filter(
+      (trk) => trk.cityId === selectedCityId && !trk.activeTripId && trk.driverId && trk.trailerId
+    );
+    const tractorOnlyTrucks = Object.values(state.trucks).filter(
+      (trk) => trk.cityId === selectedCityId && !trk.activeTripId && trk.driverId && !trk.trailerId
+    );
+
+    let playerBusCard = '';
+    if (!player.activeTripId && !player.assignedTruckId && player.cityId !== selectedCityId) {
+      const busRoute = findRoute(player.cityId, selectedCityId);
+      if (busRoute) {
+        const busCost = Math.round(ECONOMY.driverTransferCostBase + busRoute.totalDistanceKm * ECONOMY.driverTransferCostPerKm);
+        const busHours = Math.max(1, Math.ceil(busRoute.totalDistanceKm / ECONOMY.driverTransferSpeedKmh));
+        playerBusCard = `
+          <div class="card">
+            <div class="row">
+              <strong class="card-title">🚌 ${cityName} Şehrine Otobüsle Git</strong>
+              <strong>${busCost.toLocaleString('tr-TR')} ₺</strong>
+            </div>
+            <div class="row">
+              <span class="muted">${CITY_MAP[player.cityId]?.name} → ${cityName} (${busRoute.totalDistanceKm} km • ~${busHours}s)</span>
+              <button class="btn primary" data-transfer-driver="player" data-dest="${selectedCityId}" ${state.money < busCost ? 'disabled' : ''}>Bilet Al</button>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    const getEffectiveReward = (j: (typeof state.marketJobs)[string]): number => {
+      if (jobFilter === 'freelance') return j.freelancerReward;
+      if (jobFilter === 'tractor_only') return j.tractorOnlyReward;
+      if (jobFilter === 'full_fleet') return j.grossReward;
+      const hasFull = fullFleetTrucks.some((t) => state.trailers[t.trailerId!]?.type === j.trailerType);
+      if (hasFull) return j.grossReward;
+      if (tractorOnlyTrucks.length > 0) return j.tractorOnlyReward;
+      return j.freelancerReward;
+    };
+
+    const jobsHere = Object.values(state.marketJobs)
+      .filter((j) => j.originCityId === selectedCityId)
+      .sort((a, b) => {
+        const mul = jobSortDir === 'desc' ? -1 : 1;
+        if (jobSortKey === 'distance') return (a.distanceKm - b.distanceKm) * mul;
+        if (jobSortKey === 'rate') return (getEffectiveReward(a) / a.distanceKm - getEffectiveReward(b) / b.distanceKm) * mul;
+        return (getEffectiveReward(a) - getEffectiveReward(b)) * mul;
+      })
+      .slice(0, 14);
+
+    const sortArrow = (k: JobSortKey) => (jobSortKey === k ? (jobSortDir === 'desc' ? ' ↓' : ' ↑') : '');
+
+    const controlsHtml = `
+      <div class="card" style="padding:10px;">
+        <div class="filter-row">
+          <button class="filter-btn ${jobFilter === 'all' ? 'active' : ''}" data-job-filter="all">Tümü</button>
+          <button class="filter-btn ${jobFilter === 'freelance' ? 'active' : ''}" data-job-filter="freelance">Serbest</button>
+          <button class="filter-btn ${jobFilter === 'tractor_only' ? 'active' : ''}" data-job-filter="tractor_only">Çekici</button>
+          <button class="filter-btn ${jobFilter === 'full_fleet' ? 'active' : ''}" data-job-filter="full_fleet">Tam Filo</button>
+        </div>
+        <div class="filter-row">
+          <button class="filter-btn ${jobSortKey === 'reward' ? 'active' : ''}" data-job-sort="reward">Ücret${sortArrow('reward')}</button>
+          <button class="filter-btn ${jobSortKey === 'distance' ? 'active' : ''}" data-job-sort="distance">Mesafe${sortArrow('distance')}</button>
+          <button class="filter-btn ${jobSortKey === 'rate' ? 'active' : ''}" data-job-sort="rate">₺/km${sortArrow('rate')}</button>
+        </div>
+      </div>
+    `;
+
+    const jobsHtml =
+      jobsHere.length === 0
+        ? `<div class="card"><p class="muted">${t('noLocalJobs')}</p></div>`
+        : jobsHere
+            .map((j) => {
+              const destName = CITY_MAP[j.destCityId]?.name ?? j.destCityId;
+              const trlName = TRAILER_MODEL_MAP[j.trailerType].name;
+              const reqCert = TRAILER_REQUIRED_CERT[j.trailerType];
+              const shownReward = getEffectiveReward(j);
+              const ratePerKm = (shownReward / Math.max(1, j.distanceKm)).toFixed(1);
+              const canFreelance = !player.activeTripId && !player.assignedTruckId && player.cityId === j.originCityId;
+
+              const matchingFullTruck = fullFleetTrucks.find((trk) => {
+                const trl = state.trailers[trk.trailerId!];
+                const drv = state.drivers[trk.driverId!];
+                if (!trl || !drv || trl.type !== j.trailerType) return false;
+                return !reqCert || drv.certifications.includes(reqCert);
+              });
+
+              const matchingTractorTruck = tractorOnlyTrucks.find((trk) => {
+                const drv = state.drivers[trk.driverId!];
+                if (!drv) return false;
+                return !reqCert || drv.certifications.includes(reqCert);
+              });
+
+              let actionBtn = '';
+              if (jobFilter === 'full_fleet') {
+                actionBtn = `<button class="btn ${matchingFullTruck ? 'primary' : ''}" data-dispatch-truck="${matchingFullTruck?.id ?? ''}" data-job="${j.id}" ${matchingFullTruck ? '' : 'disabled'}>Tam Filo Gönder</button>`;
+              } else if (jobFilter === 'tractor_only') {
+                actionBtn = `<button class="btn ${matchingTractorTruck ? 'primary' : ''}" data-dispatch-tractor="${matchingTractorTruck?.id ?? ''}" data-job="${j.id}" ${matchingTractorTruck ? '' : 'disabled'}>Çekiciyle Al</button>`;
+              } else if (jobFilter === 'freelance') {
+                actionBtn = `<button class="btn ${canFreelance ? 'primary' : ''}" data-freelance-job="${j.id}" ${canFreelance ? '' : 'disabled'}>Serbest Al</button>`;
+              } else if (matchingFullTruck) {
+                actionBtn = `<button class="btn primary" data-dispatch-truck="${matchingFullTruck.id}" data-job="${j.id}">Tam Filo • ${j.grossReward.toLocaleString('tr-TR')} ₺</button>`;
+              } else if (matchingTractorTruck) {
+                actionBtn = `<button class="btn primary" data-dispatch-tractor="${matchingTractorTruck.id}" data-job="${j.id}">Çekiciyle Al • ${j.tractorOnlyReward.toLocaleString('tr-TR')} ₺</button>`;
+              } else {
+                actionBtn = `<button class="btn ${canFreelance ? 'primary' : ''}" data-freelance-job="${j.id}" ${canFreelance ? '' : 'disabled'}>Serbest Al • ${j.freelancerReward.toLocaleString('tr-TR')} ₺</button>`;
+              }
+
+              const weightTons = estimateCargoWeightTons(j.trailerType, j.cargoName, j.distanceKm);
+              const estGameHours = Math.max(1, Math.ceil(j.distanceKm / 78));
+
+              return `
+                <div class="card">
+                  <div class="row">
+                    <strong class="card-title">${cityName} → ${destName}</strong>
+                    <strong style="color:var(--accent); font-size:14px;">${shownReward.toLocaleString('tr-TR')} ₺</strong>
+                  </div>
+                  <div class="row">
+                    <span class="muted">${j.cargoName} • ⚖️ ${weightTons}t • ${j.distanceKm} km (~${estGameHours}s • ${ratePerKm} ₺/km)</span>
+                    <span class="badge">${trlName}${reqCert ? ` (${DRIVER_CERT_MAP[reqCert].shortLabel})` : ''}</span>
+                  </div>
+                  ${actionBtn}
+                </div>
+              `;
+            })
+            .join('');
+
+    return `
+      ${subNav}
+      ${renderOnboardingCard()}
+      <div class="row">
+        <strong class="card-title">📍 ${cityName} İlanları (${jobsHere.length})</strong>
+        <button class="btn" style="min-height:36px; padding:4px 10px;" data-focus-player="1">👤 Konumuma Git</button>
+      </div>
+      ${playerBusCard}
+      ${controlsHtml}
+      ${jobsHtml}
+    `;
+  }
+
+  function renderFleetSection(): string {
+    const activeTripsCount = Object.keys(state.activeTrips).length;
+    const subNav = `
+      <div class="subtabs-scroll">
+        <button class="btn ${fleetSubTab === 'trips' ? 'primary' : ''}" data-fleet-sub="trips">🛣️ Seferler (${activeTripsCount})</button>
+        <button class="btn ${fleetSubTab === 'trucks' ? 'primary' : ''}" data-fleet-sub="trucks">🚛 Çekiciler (${Object.keys(state.trucks).length})</button>
+        <button class="btn ${fleetSubTab === 'trailers' ? 'primary' : ''}" data-fleet-sub="trailers">📦 Dorseler (${Object.keys(state.trailers).length})</button>
+        <button class="btn ${fleetSubTab === 'drivers' ? 'primary' : ''}" data-fleet-sub="drivers">👷 Şoförler (${Object.keys(state.drivers).length})</button>
+        <button class="btn ${fleetSubTab === 'shop' ? 'primary' : ''}" data-fleet-sub="shop">🏪 Galeri</button>
+      </div>
+    `;
+
+    if (fleetSubTab === 'trips') {
+      const activeTrips = Object.values(state.activeTrips);
+      if (activeTrips.length === 0) {
+        return `${subNav}<div class="card"><strong class="card-title">Yoldaki Seferler</strong><p class="muted">Şu an yolda aktif sefer yok. <strong>İşler</strong> bölümünden yeni sefer başlatabilirsin.</p></div>`;
+      }
+      const cards = activeTrips
+        .map((tr) => {
+          const pct = Math.min(100, Math.round((tr.traveledKm / tr.totalDistanceKm) * 100));
+          const remKm = Math.max(0, Math.round(tr.totalDistanceKm - tr.traveledKm));
+          const etaHours = Math.max(1, Math.ceil(remKm / Math.max(tr.avgSpeedKmh, 20)));
+          const drv = state.drivers[tr.driverId];
+          const trk = tr.truckId ? state.trucks[tr.truckId] : null;
+          const isLoading = tr.loadingHoursRemaining > 0;
+          const isResting = Boolean(drv && drv.restHoursRemaining > 0 && tr.kind !== 'driver_transfer');
+          const currentSpeedKmh = isLoading || isResting ? 0 : Math.round(tr.avgSpeedKmh);
+          const statusBadge = isLoading
+            ? `📦 Yükleniyor (${tr.loadingHoursRemaining.toFixed(1)}s)`
+            : isResting
+              ? `😴 Mola (${Math.ceil(drv!.restHoursRemaining)}s)`
+              : tr.kind === 'driver_transfer'
+                ? '🚌 Yolculukta'
+                : '🟢 Sürüşte';
+          const weightTons =
+            tr.kind === 'deadhead' || tr.kind === 'driver_transfer'
+              ? 0
+              : estimateCargoWeightTons(tr.trailerType, tr.cargoName, tr.totalDistanceKm);
+          return `
+            <div class="card">
+              <div class="row">
+                <span class="trip-badge">${getTripKindLabel(tr)}</span>
+                <strong style="font-size:12.5px;">%${pct} (${remKm} km • ~${etaHours}s)</strong>
+              </div>
+              <strong class="card-title">${CITY_MAP[tr.originCityId]?.name} → ${CITY_MAP[tr.destCityId]?.name}</strong>
+              <div class="muted">
+                ${tr.cargoName}${weightTons > 0 ? ` • ⚖️ ${weightTons}t` : ''}${tr.reward > 0 ? ` • ${tr.reward.toLocaleString('tr-TR')} ₺` : ''}<br/>
+                👤 ${drv?.name ?? '-'} • ⚡ ${currentSpeedKmh} km/s • ${statusBadge}<br/>
+                ${trk ? `Çekici: ${TRUCK_MODEL_MAP[trk.modelId]?.name ?? trk.modelId}` : tr.kind === 'freelance' ? 'Firma Tırı' : 'Otobüs'}
+              </div>
+              <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+            </div>
+          `;
+        })
+        .join('');
+      return `${subNav}${cards}`;
+    }
+
+    const player = state.drivers['player'];
+    if (!state.companyName) {
+      const hqName = CITY_MAP[player.cityId]?.name ?? player.cityId;
+      return `
+        ${subNav}
+        <div class="card">
+          <strong class="card-title">${t('foundCompanyTitle')}</strong>
+          <p class="muted">Şirketini bulunduğun <strong>${hqName}</strong> şehrinde Ana Merkez olarak kurup çekici, dorse ve şoför yönetimine başlayabilirsin.</p>
+          <button class="btn primary" data-found-company="${player.cityId}">${t('foundCompanyBtn')}: ${hqName}</button>
+        </div>
+      `;
+    }
+
+    if (fleetSubTab === 'trucks') {
+      const trailersList = Object.values(state.trailers);
+      const driversList = Object.values(state.drivers);
+      const trucksHtml =
+        Object.values(state.trucks)
+          .map((trk) => {
+            const model = TRUCK_MODEL_MAP[trk.modelId];
+            const city = CITY_MAP[trk.cityId]?.name ?? trk.cityId;
+            const homeCity = CITY_MAP[trk.homeBranchCityId]?.name ?? trk.homeBranchCityId;
+            const freeTrailers = trailersList.filter((tr) => !tr.attachedTruckId && tr.cityId === trk.cityId);
+            const freeDrivers = driversList.filter((d) => !d.assignedTruckId && !d.activeTripId && d.cityId === trk.cityId);
+            const busy = Boolean(trk.activeTripId);
+
+            return `
+              <div class="card">
+                <div class="row">
+                  <strong class="card-title">${model.name}</strong>
+                  <span class="badge ${busy ? 'ok' : ''}">${busy ? 'Yolda' : city}</span>
+                </div>
+                <div class="muted">
+                  Dorse: ${trk.trailerId ? TRAILER_MODEL_MAP[state.trailers[trk.trailerId].type].name : 'Yok (Dorsesiz)'} •
+                  Şoför: ${trk.driverId ? state.drivers[trk.driverId].name : 'Yok'}<br/>
+                  Merkez: ${homeCity} • ${Math.round(trk.km).toLocaleString('tr-TR')} km
+                </div>
+                ${
+                  !busy && !trk.trailerId && freeTrailers.length > 0
+                    ? `<div class="row"><select class="select" id="sel-trailer-${trk.id}">${freeTrailers
+                        .map((tr) => `<option value="${tr.id}">${TRAILER_MODEL_MAP[tr.type].name}</option>`)
+                        .join('')}</select><button class="btn" data-attach-select-truck="${trk.id}">Bağla</button></div>`
+                    : ''
+                }
+                ${
+                  !busy && !trk.driverId && freeDrivers.length > 0
+                    ? `<div class="row"><select class="select" id="sel-driver-${trk.id}">${freeDrivers
+                        .map((d) => `<option value="${d.id}">${d.name}${d.isPlayer ? ' (Sen)' : ''}</option>`)
+                        .join('')}</select><button class="btn" data-assign-select-truck="${trk.id}">Ata</button></div>`
+                    : ''
+                }
+                <div class="filter-row">
+                  ${!busy && trk.trailerId ? `<button class="btn" data-detach-truck="${trk.id}">Dorse Ayır</button>` : ''}
+                  ${!busy && trk.driverId ? `<button class="btn" data-unassign-truck="${trk.id}">Şoför İndir</button>` : ''}
+                  ${!busy && trk.driverId && selectedCityId !== trk.cityId ? `<button class="btn primary" data-deadhead-truck="${trk.id}" data-dest="${selectedCityId}">Boş Gönder → ${CITY_MAP[selectedCityId]?.name}</button>` : ''}
+                </div>
+              </div>
+            `;
+          })
+          .join('') || '<div class="card"><p class="muted">Henüz çekici almadın. Galeri sekmesinden alabilirsin.</p></div>';
+
+      return `${subNav}${trucksHtml}`;
+    }
+
+    if (fleetSubTab === 'trailers') {
+      const trailersHtml =
+        Object.values(state.trailers)
+          .map((tr) => {
+            const tm = TRAILER_MODEL_MAP[tr.type];
+            const tCity = CITY_MAP[tr.cityId]?.name ?? tr.cityId;
+            const attached = tr.attachedTruckId ? state.trucks[tr.attachedTruckId] : null;
+            return `
+              <div class="card">
+                <div class="row">
+                  <strong class="card-title">${tm.name}</strong>
+                  <span class="badge">${tCity}</span>
+                </div>
+                <div class="muted">
+                  ${attached ? `Bağlı: ${TRUCK_MODEL_MAP[attached.modelId]?.name ?? attached.modelId}` : 'Boşta'} • Çarpan: x${tm.rateMultiplier}
+                </div>
+              </div>
+            `;
+          })
+          .join('') || '<div class="card"><p class="muted">Henüz dorse almadın.</p></div>';
+      return `${subNav}${trailersHtml}`;
+    }
+
+    if (fleetSubTab === 'drivers') {
+      const driversHtml = Object.values(state.drivers)
+        .map((d) => {
+          const dCity = CITY_MAP[d.cityId]?.name ?? d.cityId;
+          const canTransfer = !d.assignedTruckId && !d.activeTripId && selectedCityId !== d.cityId;
+          const tachoText =
+            d.restHoursRemaining > 0
+              ? `😴 Mola (${Math.ceil(d.restHoursRemaining)}s)`
+              : `⏱️ ${d.driveHoursSinceRest.toFixed(1)}/${ECONOMY.tachographMaxDriveHours}s`;
+          const missingCerts = DRIVER_CERTS.filter((c) => !d.certifications.includes(c.id));
+          return `
+            <div class="card">
+              <div class="row">
+                <strong class="card-title">${d.name}${d.isPlayer ? ' (Sen)' : ''}</strong>
+                <span class="badge">${d.activeTripId ? 'Yolda' : dCity}</span>
+              </div>
+              <div class="muted">${tachoText} • Maaş: ${d.monthlySalary.toLocaleString('tr-TR')} ₺ • ${d.completedJobs} sefer</div>
+              <div class="filter-row">
+                ${d.certifications.map((c) => `<span class="badge ok">${DRIVER_CERT_MAP[c].shortLabel}</span>`).join('')}
+              </div>
+              <div class="filter-row">
+                ${missingCerts
+                  .map(
+                    (c) =>
+                      `<button class="btn" style="min-height:34px; padding:4px 10px; font-size:12px;" data-train-driver="${d.id}" data-cert="${c.id}" ${state.money < c.trainingCost ? 'disabled' : ''}>+${c.shortLabel} (${(c.trainingCost / 1000).toFixed(0)}K)</button>`
+                  )
+                  .join('')}
+                ${canTransfer ? `<button class="btn primary" style="min-height:34px; padding:4px 10px; font-size:12px;" data-transfer-driver="${d.id}" data-dest="${selectedCityId}">Transfer → ${CITY_MAP[selectedCityId]?.name}</button>` : ''}
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+      return `${subNav}${driversHtml}`;
+    }
+
+    const activeDeliveryId = ensureDeliveryBranch();
+    const branchOptions = Object.keys(state.branches)
+      .map(
+        (cid) =>
+          `<option value="${cid}" ${cid === activeDeliveryId ? 'selected' : ''}>${CITY_MAP[cid]?.name} (${getBranchTruckCount(state, cid)}/${getBranchCapacity(state, cid)})</option>`
+      )
+      .join('');
+
+    return `
+      ${subNav}
+      <div class="card">
+        <strong class="card-title">Teslimat Şubesi</strong>
+        <select id="delivery-branch-select" class="select">${branchOptions}</select>
+      </div>
+      <div class="card">
+        <strong class="card-title">🚛 Çekiciler</strong>
+        ${TRUCK_MODELS.map(
+          (m) => `
+            <div class="row">
+              <div><strong>${m.name}</strong><div class="muted">${m.hp} HP • ${m.fuelPer100Km} L/100km</div></div>
+              <button class="btn primary" data-buy-truck="${m.id}" ${state.money < m.price ? 'disabled' : ''}>${m.price.toLocaleString('tr-TR')} ₺</button>
+            </div>
+          `
+        ).join('')}
+      </div>
+      <div class="card">
+        <strong class="card-title">📦 Dorseler</strong>
+        <div class="row">
+          <div><strong>Tenteli Dorse (2. El)</strong><div class="muted">Çarpan x1.0</div></div>
+          <button class="btn primary" data-buy-trailer-used="curtainsider" ${state.money < (TRAILER_MODEL_MAP['curtainsider'].usedPrice ?? 750000) ? 'disabled' : ''}>${(TRAILER_MODEL_MAP['curtainsider'].usedPrice ?? 750000).toLocaleString('tr-TR')} ₺</button>
+        </div>
+        ${TRAILER_MODELS.map(
+          (m) => `
+            <div class="row">
+              <div><strong>${m.name}</strong><div class="muted">Sıfır • Çarpan x${m.rateMultiplier}</div></div>
+              <button class="btn primary" data-buy-trailer="${m.type}" ${state.money < m.price ? 'disabled' : ''}>${m.price.toLocaleString('tr-TR')} ₺</button>
+            </div>
+          `
+        ).join('')}
+      </div>
+      <div class="card">
+        <div class="row">
+          <div><strong class="card-title">👷 Yeni Şoför İşe Al</strong><div class="muted">${ECONOMY.hiredDriverBaseSalary.toLocaleString('tr-TR')} ₺/ay + prim</div></div>
+          <button class="btn primary" data-hire-driver="1" ${state.money < ECONOMY.hiredDriverSignOnFee ? 'disabled' : ''}>${ECONOMY.hiredDriverSignOnFee.toLocaleString('tr-TR')} ₺</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderCompanySection(): string {
+    const subNav = `
+      <div class="subtabs-scroll">
+        <button class="btn ${companySubTab === 'branches' ? 'primary' : ''}" data-company-sub="branches">🏢 Şubeler</button>
+        <button class="btn ${companySubTab === 'overview' ? 'primary' : ''}" data-company-sub="overview">📊 Finans</button>
+        <button class="btn ${companySubTab === 'bank' ? 'primary' : ''}" data-company-sub="bank">🏦 Banka</button>
+        <button class="btn ${companySubTab === 'market' ? 'primary' : ''}" data-company-sub="market">🏆 Pazar</button>
+      </div>
+    `;
+
+    if (companySubTab === 'branches') {
+      if (!state.companyName) {
+        return `${subNav}<div class="card"><p class="muted">Şube yönetimi için önce <strong>Filo</strong> bölümünden şirketini kurmalısın.</p></div>`;
+      }
+      const selCityName = CITY_MAP[selectedCityId]?.name ?? selectedCityId;
+      const alreadyBranch = Boolean(state.branches[selectedCityId]);
+      const branchesHtml = Object.values(state.branches)
+        .map((b) => {
+          const cityName = CITY_MAP[b.cityId]?.name ?? b.cityId;
+          const lvlDef = GARAGE_LEVELS[b.garageLevel];
+          const used = getBranchTruckCount(state, b.cityId);
+          const nextLvl = b.garageLevel < 3 ? GARAGE_LEVELS[(b.garageLevel + 1) as GarageLevel] : null;
+          return `
+            <div class="card">
+              <div class="row">
+                <strong class="card-title">${cityName} ${b.isHq ? '(Merkez)' : '(Şube)'}</strong>
+                <span class="badge">Sv.${b.garageLevel} • ${lvlDef.name}</span>
+              </div>
+              <div class="muted">
+                Kapasite: ${used}/${lvlDef.capacity} Tır • İndirim: %${Math.round(lvlDef.discountRate * 100)} • Gider: ${lvlDef.monthlyUpkeep.toLocaleString('tr-TR')} ₺/ay
+                ${b.garageLevel === 3 ? '<br/><strong style="color:var(--success);">⚡ Hub Bonusu: +%12 Gelir</strong>' : ''}
+              </div>
+              ${
+                b.managerId
+                  ? `<div class="row"><span>👔 ${b.managerName}</span><button class="btn danger" style="min-height:34px; padding:4px 10px;" data-fire-manager="${b.cityId}">Görevden Al</button></div>
+                     <div class="filter-row">
+                       <button class="filter-btn ${b.managerMode === 'contracts_first' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="contracts_first">İhale/Kontrat</button>
+                       <button class="filter-btn ${b.managerMode === 'autonomous' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="autonomous">Serbest Oto</button>
+                       <button class="filter-btn ${b.managerMode === 'paused' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="paused">Duraklat</button>
+                       <button class="btn" style="min-height:34px; padding:4px 10px;" data-run-managers-now="1">⚡ Sevk Et</button>
+                     </div>`
+                  : b.garageLevel >= 2
+                    ? `<button class="btn primary" data-hire-manager="${b.cityId}" ${state.money < ECONOMY.branchManagerSignOnFee ? 'disabled' : ''}>👔 Müdür Ata (${ECONOMY.branchManagerSignOnFee.toLocaleString('tr-TR')} ₺)</button>`
+                    : `<span class="muted">👔 Müdür atamak için Garajı Sv.2 yap.</span>`
+              }
+              ${
+                nextLvl
+                  ? `<button class="btn primary" data-upgrade-branch="${b.cityId}" ${state.money < nextLvl.upgradeCost ? 'disabled' : ''}>Yükselt Sv.${nextLvl.level} (${nextLvl.capacity} Tır) • ${nextLvl.upgradeCost.toLocaleString('tr-TR')} ₺</button>`
+                  : `<span class="badge ok">Maksimum Seviye (Hub Aktif)</span>`
+              }
+            </div>
+          `;
+        })
+        .join('');
+
+      return `
+        ${subNav}
+        <div class="card">
+          <strong class="card-title">Yeni Şube Aç</strong>
+          <div class="muted">Haritadan seçili şehir: <strong>${selCityName}</strong></div>
+          <button class="btn primary" data-open-branch="${selectedCityId}" ${alreadyBranch || state.money < ECONOMY.branchOpenCost ? 'disabled' : ''}>
+            ${alreadyBranch ? 'Bu Şehirde Şuben Var' : `${selCityName} Şubesini Aç (${ECONOMY.branchOpenCost.toLocaleString('tr-TR')} ₺)`}
+          </button>
+        </div>
+        ${branchesHtml}
+      `;
+    }
+
+    if (companySubTab === 'market') {
+      const mkt = computeMarketShare(state);
+      return `
+        ${subNav}
+        <div class="card">
+          <div class="row">
+            <strong class="card-title">Türkiye Sıralaman</strong>
+            <strong style="font-size:18px; color:var(--accent);">#${mkt.playerRank} (%${mkt.playerSharePct.toFixed(1)})</strong>
+          </div>
+          <div class="muted">İhale: ${state.stats.completedTenders}/${TENDER_TEMPLATES.length} • Kontrat: ${state.stats.completedContracts} • İtibar: ${state.reputation}</div>
+        </div>
+        ${mkt.entries
+          .map(
+            (entry, idx) => `
+              <div class="card" style="${entry.isPlayer ? 'border-color:var(--accent);' : ''}">
+                <div class="row">
+                  <strong>#${idx + 1} ${entry.name}</strong>
+                  <strong>%${entry.sharePct.toFixed(1)}</strong>
+                </div>
+                <div class="muted">${entry.region} • ${entry.truckCount} Tır</div>
+                <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, entry.sharePct * 2.5)}%; background:${entry.isPlayer ? 'var(--accent)' : '#3b82f6'};"></div></div>
+              </div>
+            `
+          )
+          .join('')}
+      `;
+    }
+
+    if (companySubTab === 'bank') {
+      const activeLoans = Object.values(state.loans);
+      const loansHtml =
+        activeLoans.length === 0
+          ? '<p class="muted">Aktif kredi borcun yok.</p>'
+          : activeLoans
+              .map((loan) => {
+                const pkg = LOAN_PACKAGE_MAP[loan.packageId];
+                const earlyCost = Math.round(loan.remainingBalance * 0.95);
+                return `
+                  <div class="card">
+                    <div class="row">
+                      <strong class="card-title">${pkg.name}</strong>
+                      <span class="badge ${loan.missedPayments > 0 ? 'danger' : ''}">${loan.missedPayments > 0 ? `⚠️ ${loan.missedPayments} Gecikmiş` : `${loan.remainingMonths} ay`}</span>
+                    </div>
+                    <div class="muted">Kalan: ${loan.remainingBalance.toLocaleString('tr-TR')} ₺ • Taksit: ${loan.monthlyPayment.toLocaleString('tr-TR')} ₺/ay</div>
+                    <div class="filter-row">
+                      ${
+                        loan.missedPayments > 0
+                          ? `<button class="btn primary" data-pay-overdue-loan="${loan.id}" ${state.money < Math.min(loan.monthlyPayment, loan.remainingBalance) ? 'disabled' : ''}>Geciken Taksiti Öde</button>`
+                          : ''
+                      }
+                      <button class="btn" data-repay-loan="${loan.id}" ${state.money < earlyCost ? 'disabled' : ''}>Erken Kapat (${earlyCost.toLocaleString('tr-TR')} ₺)</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('');
+
+      const offersHtml = LOAN_PACKAGES.map((pkg) => {
+        const disabled =
+          (pkg.requiresCompany && !state.companyName) ||
+          state.creditScore < pkg.minCreditScore ||
+          state.reputation < pkg.minReputation ||
+          activeLoans.length >= ECONOMY.maxActiveLoans;
+        const totalRepay = Math.round(pkg.principal * (1 + pkg.annualInterestRate * (pkg.termMonths / 12)));
+        const monthly = Math.ceil(totalRepay / pkg.termMonths);
+        return `
+          <div class="card">
+            <div class="row">
+              <strong class="card-title">${pkg.name}</strong>
+              <strong style="color:var(--success);">${pkg.principal.toLocaleString('tr-TR')} ₺</strong>
+            </div>
+            <div class="muted">${pkg.termMonths} ay • %${Math.round(pkg.annualInterestRate * 100)} faiz • Taksit: ${monthly.toLocaleString('tr-TR')} ₺/ay</div>
+            <div class="row">
+              <span class="muted">Not: ${pkg.minCreditScore} • İtibar: ${pkg.minReputation}</span>
+              <button class="btn primary" data-take-loan="${pkg.id}" ${disabled ? 'disabled' : ''}>Kredi Çek</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      return `
+        ${subNav}
+        <div class="card"><div class="row"><strong>Kredi Notun</strong><strong style="font-size:18px; color:var(--accent);">${state.creditScore} / 100</strong></div></div>
+        <strong class="card-title">Aktif Krediler (${activeLoans.length}/${ECONOMY.maxActiveLoans})</strong>
+        ${loansHtml}
+        <strong class="card-title">Kredi Paketleri</strong>
+        ${offersHtml}
+      `;
+    }
+
+    const fc = computeForecast(state);
+    const netColor = fc.avgMonthlyNet >= 0 ? 'var(--success)' : 'var(--danger)';
+    return `
+      ${subNav}
+      <div class="card">
+        <strong class="card-title">${t('forecastTitle')}</strong>
+        <div class="stat-grid">
+          <div class="stat-box"><div class="label">Sabit Gider</div><div class="value">${fc.nextMonthTotalFixed.toLocaleString('tr-TR')} ₺</div></div>
+          <div class="stat-box"><div class="label">Ort. Aylık Net</div><div class="value" style="color:${netColor};">${fc.avgMonthlyNet >= 0 ? '+' : ''}${fc.avgMonthlyNet.toLocaleString('tr-TR')} ₺</div></div>
+          <div class="stat-box"><div class="label">Filo Doluluk</div><div class="value">%${fc.fleetUtilizationPct}</div></div>
+          <div class="stat-box"><div class="label">Boş Dönüş</div><div class="value">%${fc.deadheadRatioPct}</div></div>
+        </div>
+      </div>
+      ${renderRevenueExpenseChart(state.history, state.currentMonthRevenue, state.currentMonthExpenses)}
+      ${renderBalanceChart(state.history, state.money)}
+    `;
+  }
+
+  function renderMenuSection(): string {
+    const subNav = `
+      <div class="subtabs-scroll">
+        <button class="btn ${menuSubTab === 'profile' ? 'primary' : ''}" data-menu-sub="profile">👤 Ben</button>
+        <button class="btn ${menuSubTab === 'alerts' ? 'primary' : ''}" data-menu-sub="alerts">🔔 Uyarılar</button>
+        <button class="btn ${menuSubTab === 'saves' ? 'primary' : ''}" data-menu-sub="saves">💾 Kayıtlar</button>
+        <button class="btn ${menuSubTab === 'achievements' ? 'primary' : ''}" data-menu-sub="achievements">🏆 Başarımlar</button>
+        <button class="btn ${menuSubTab === 'settings' ? 'primary' : ''}" data-menu-sub="settings">⚙️ Ayarlar</button>
+      </div>
+    `;
+
+    if (menuSubTab === 'alerts') {
+      const liveAlerts = computeLiveAlerts(state);
+      const liveHtml =
+        liveAlerts.length === 0
+          ? '<div class="card"><p class="muted">Aktif uyarı yok.</p></div>'
+          : liveAlerts
+              .map(
+                (a) => `
+                  <div class="card" style="border-color:${a.severity === 'critical' ? 'var(--danger)' : 'var(--warning)'};">
+                    <div class="row">
+                      <strong class="card-title">${a.severity === 'critical' ? '🚨' : '⚠️'} ${a.title}</strong>
+                      <button class="btn" style="min-height:32px; padding:4px 10px;" data-jump-section="${a.targetTab}">Git</button>
+                    </div>
+                    <div class="muted">${a.message}</div>
+                  </div>
+                `
+              )
+              .join('');
+
+      const logHtml = state.notifications
+        .slice(0, 15)
+        .map(
+          (ev) => `
+            <div class="card">
+              <div class="row"><strong class="card-title">${ev.title}</strong><span class="muted">${ev.gameDate}</span></div>
+              <div class="muted">${ev.message}</div>
+            </div>
+          `
+        )
+        .join('');
+
+      return `${subNav}<strong class="card-title">Canlı Uyarılar (${liveAlerts.length})</strong>${liveHtml}<strong class="card-title">Şirket Günlüğü</strong>${logHtml}`;
+    }
+
+    if (menuSubTab === 'saves') {
+      const slotMap = new Map(saveSlots.map((s) => [s.slotId, s]));
+      const manualRows = ['manual_1', 'manual_2', 'manual_3']
+        .map((id, i) => {
+          const meta = slotMap.get(id);
+          return `
+            <div class="card">
+              <div class="row">
+                <strong>Slot ${i + 1}</strong>
+                <span class="muted">${meta ? `${Math.round(meta.money).toLocaleString('tr-TR')} ₺` : 'Boş'}</span>
+              </div>
+              <div class="subtabs">
+                <button class="btn primary" data-save-slot="${id}">Kaydet</button>
+                <button class="btn" data-load-slot="${id}" ${meta ? '' : 'disabled'}>Yükle</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      return `
+        ${subNav}
+        <strong class="card-title">Kayıt Slotları</strong>
+        ${manualRows}
+        <div class="card">
+          <strong class="card-title">Dosya & Yeni Oyun</strong>
+          <div class="subtabs">
+            <button class="btn" data-export-json="1">JSON İndir</button>
+            <button class="btn" data-import-json="1">JSON Yükle</button>
+          </div>
+          <div class="subtabs">
+            <button class="btn" data-new-game="career">🆕 Kariyer (150K)</button>
+            <button class="btn primary" data-new-game="test">🧪 Test (5M)</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (menuSubTab === 'achievements') {
+      const unlocked = new Set(state.unlockedAchievements);
+      return `
+        ${subNav}
+        <div class="card"><div class="row"><strong>Başarımlar</strong><strong>${unlocked.size} / ${ACHIEVEMENTS.length}</strong></div></div>
+        <div class="ach-grid">
+          ${ACHIEVEMENTS.map(
+            (a) => `
+              <div class="ach-card ${unlocked.has(a.id) ? 'unlocked' : ''}">
+                <div style="font-size:20px;">${a.icon}</div>
+                <strong style="font-size:12.5px;">${a.title}</strong>
+                <div class="muted">${a.description}</div>
+              </div>
+            `
+          ).join('')}
+        </div>
+      `;
+    }
+
+    if (menuSubTab === 'settings') {
+      return `
+        ${subNav}
+        <div class="card">
+          <strong class="card-title">Görünüm ve Ses</strong>
+          <div class="subtabs">
+            <button id="modern-theme-btn" class="btn">${theme === 'dark' ? '☀️ Açık Tema' : '🌙 Koyu Tema'}</button>
+            <button id="modern-sound-btn" class="btn">${sound.isEnabled() ? '🔊 Ses Açık' : '🔇 Ses Kapalı'}</button>
+          </div>
+          <label class="row" style="padding-top:6px; cursor:pointer;">
+            <span class="muted">Kritik uyarıda oyunu duraklat</span>
+            <input type="checkbox" id="auto-pause-toggle" ${state.autoPauseOnCritical ? 'checked' : ''} />
+          </label>
+          <button id="pwa-install" class="btn primary" style="display:${deferredInstallPrompt ? 'inline-flex' : 'none'};">📲 Uygulamayı Cihaza Kur</button>
+        </div>
+      `;
+    }
+
+    const p = state.drivers['player'];
+    const pCity = CITY_MAP[p.cityId]?.name ?? p.cityId;
+    if (busDestCityId === p.cityId) {
+      const alt = CITIES.find((c) => c.id !== p.cityId);
+      if (alt) busDestCityId = alt.id;
+    }
+    const cityOpts = CITIES.filter((c) => c.id !== p.cityId)
+      .map((c) => `<option value="${c.id}" ${c.id === busDestCityId ? 'selected' : ''}>${c.name}</option>`)
+      .join('');
+    const busRoute = findRoute(p.cityId, busDestCityId);
+    const busCost = busRoute
+      ? Math.round(ECONOMY.driverTransferCostBase + busRoute.totalDistanceKm * ECONOMY.driverTransferCostPerKm)
+      : 0;
+    const busHours = busRoute ? Math.max(1, Math.ceil(busRoute.totalDistanceKm / ECONOMY.driverTransferSpeedKmh)) : 0;
+    const canTakeBus = !p.activeTripId && !p.assignedTruckId && Boolean(busRoute) && state.money >= busCost;
+    const tachoText =
+      p.restHoursRemaining > 0
+        ? `😴 Zorunlu Mola (${Math.ceil(p.restHoursRemaining)}s)`
+        : `⏱️ ${p.driveHoursSinceRest.toFixed(1)} / ${ECONOMY.tachographMaxDriveHours}s sürüş`;
+
+    return `
+      ${subNav}
+      <div class="card">
+        <div class="row"><strong class="card-title">👤 ${p.name}</strong><span class="badge">${pCity}</span></div>
+        <div class="stat-grid">
+          <div class="stat-box"><div class="label">Nakit</div><div class="value">${Math.round(state.money).toLocaleString('tr-TR')} ₺</div></div>
+          <div class="stat-box"><div class="label">İtibar / Kredi</div><div class="value">${state.reputation} / ${state.creditScore}</div></div>
+          <div class="stat-box"><div class="label">Sefer (Sen / Toplam)</div><div class="value">${p.completedJobs} / ${state.stats.completedJobs}</div></div>
+          <div class="stat-box"><div class="label">Takograf</div><div class="value">${tachoText}</div></div>
+        </div>
+      </div>
+      <div class="card">
+        <strong class="card-title">🚌 Şehirlerarası Otobüs Transferi</strong>
+        <select id="profile-bus-city" class="select">${cityOpts}</select>
+        <div class="row">
+          <span class="muted">${busRoute ? `${busRoute.totalDistanceKm} km • ~${busHours}s • ${busCost.toLocaleString('tr-TR')} ₺` : 'Rota yok'}</span>
+          <button class="btn primary" data-transfer-driver="player" data-dest="${busDestCityId}" ${canTakeBus ? '' : 'disabled'}>Bilet Al</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSheet(): void {
+    if (activeNav === 'jobs') {
+      sheetTitle.textContent = '📦 İşler ve İhaleler';
+      sheetBody.innerHTML = renderJobsSection();
+    } else if (activeNav === 'fleet') {
+      sheetTitle.textContent = '🚛 Filo ve Seferler';
+      sheetBody.innerHTML = renderFleetSection();
+    } else if (activeNav === 'company') {
+      sheetTitle.textContent = '🏢 Şirket ve Finans';
+      sheetBody.innerHTML = renderCompanySection();
+    } else if (activeNav === 'menu') {
+      sheetTitle.textContent = '☰ Menü';
+      sheetBody.innerHTML = renderMenuSection();
+    }
+  }
+
+  function handleFocusPlayerAction(): void {
+    const p = state.drivers['player'];
+    if (playerFocusedOnce) {
+      playerFocusedOnce = false;
+      sound.playClick();
+      menuSubTab = 'profile';
+      openSection('menu');
+      return;
+    }
+    selectedCityId = p.cityId;
+    mapRenderer.focusOnPlayer(state);
+    playerFocusedOnce = true;
+    sound.playClick();
+    showToast(`Konumuna odaklandı (${CITY_MAP[p.cityId]?.name ?? p.cityId}) • Profil için tekrar bas`);
+  }
+
+  // ---- Olay Dinleyicileri ----
+  bottomNav.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-nav]');
+    if (!btn?.dataset.nav) return;
+    sound.playClick();
+    openSection(btn.dataset.nav as NavSection);
+  });
+
+  document.getElementById('sheet-close')!.addEventListener('click', () => {
+    sound.playClick();
+    openSection('map');
+  });
+  sheetBackdrop.addEventListener('click', () => openSection('map'));
+
+  document.getElementById('legend-toggle')!.addEventListener('click', () => {
+    document.getElementById('map-legend')!.classList.toggle('collapsed');
+  });
+  document.getElementById('zoom-in')!.addEventListener('click', () => mapRenderer.zoomBy(1.25));
+  document.getElementById('zoom-out')!.addEventListener('click', () => mapRenderer.zoomBy(0.8));
+  document.getElementById('zoom-fit')!.addEventListener('click', () => mapRenderer.fitTurkey());
+  document.getElementById('focus-player')!.addEventListener('click', handleFocusPlayerAction);
+
+  hudTripsPill.addEventListener('click', () => {
+    fleetSubTab = 'trips';
+    openSection('fleet');
+  });
+
+  criticalPill.addEventListener('click', () => {
+    menuSubTab = 'alerts';
+    openSection('menu');
+  });
+
+  hudChips.addEventListener('click', (e) => {
+    const themeBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-hud-theme]');
+    if (themeBtn) {
+      toggleTheme();
+      return;
+    }
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-hud-jump]');
+    if (!btn?.dataset.hudJump) return;
+    const [sec, sub] = btn.dataset.hudJump.split(':');
+    if (sec === 'company') {
+      companySubTab = (sub as CompanySubTab) ?? 'overview';
+      openSection('company');
+    } else if (sec === 'menu') {
+      menuSubTab = (sub as MenuSubTab) ?? 'alerts';
+      openSection('menu');
+    }
+  });
+
+  contextCard.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+    if (!btn) return;
+    if (btn.dataset.ctxClose) {
+      sound.playClick();
+      closeContextCard();
+      return;
+    }
+    if (btn.dataset.ctxJobs) {
+      selectedCityId = btn.dataset.ctxJobs;
+      mapRenderer.setSelectedCity(selectedCityId);
+      jobsSubTab = 'spot';
+      openSection('jobs');
+      return;
+    }
+    if (btn.dataset.ctxBus) {
+      const res = transferDriver(state, 'player', btn.dataset.ctxBus);
+      showToast(res.ok ? 'Otobüs transferi başladı!' : `Hata: ${res.error}`);
+      renderHud();
+      renderContextCard();
+      return;
+    }
+    if (btn.dataset.ctxBranch) {
+      const res = openBranch(state, btn.dataset.ctxBranch);
+      showToast(res.ok ? 'Yeni şube açıldı!' : `Hata: ${res.error}`);
+      renderHud();
+      renderContextCard();
+      return;
+    }
+    if (btn.dataset.ctxFollow) {
+      const tid = btn.dataset.ctxFollow;
+      if (followTripId === tid) {
+        followTripId = null;
+        mapRenderer.setFollowTrip(null);
+      } else {
+        followTripId = tid;
+        mapRenderer.setFollowTrip(tid);
+        mapRenderer.focusOnTrip(state, tid);
+      }
+      sound.playClick();
+      renderContextCard();
+      return;
+    }
+    if (btn.dataset.ctxTrips) {
+      fleetSubTab = 'trips';
+      openSection('fleet');
+    }
+  });
+
+  speedPills.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-speed]');
+    if (!btn) return;
+    const next = Number(btn.dataset.speed) as SpeedMultiplier;
+    state.speed = next;
+    if (next > 0) lastNonZeroSpeed = next;
+    sound.playClick();
+    renderHud();
+  });
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e as unknown as { prompt: () => Promise<void> };
+  });
+
+  confirmOverlay.addEventListener('click', (e) => {
+    if (e.target === confirmOverlay) {
+      closeConfirmModal();
+      return;
+    }
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+    if (!btn) return;
+    if (btn.dataset.confirmCancel) {
+      sound.playClick();
+      closeConfirmModal();
+      return;
+    }
+    if (btn.dataset.confirmOk) {
+      const fn = pendingConfirmAction;
+      closeConfirmModal();
+      if (fn) fn();
+    }
+  });
+
+  sheetBody.addEventListener('pointerdown', () => {
+    isPointerDownInSheet = true;
+  });
+  window.addEventListener('pointerup', () => {
+    isPointerDownInSheet = false;
+  });
+
+  sheetBody.addEventListener('change', (e) => {
+    const target = e.target as HTMLElement;
+    if (target.id === 'delivery-branch-select') {
+      deliveryBranchId = (target as HTMLSelectElement).value;
+    } else if (target.id === 'profile-bus-city') {
+      busDestCityId = (target as HTMLSelectElement).value;
+      renderSheet();
+    } else if (target.id === 'auto-pause-toggle') {
+      state.autoPauseOnCritical = (target as HTMLInputElement).checked;
+      showToast(state.autoPauseOnCritical ? 'Kritik uyarıda duraklatma açıldı.' : 'Otomatik duraklatma kapatıldı.');
+    }
+  });
+
+  sheetBody.addEventListener('click', async (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+    if (!el) return;
+
+    if (el.id === 'modern-theme-btn') {
+      toggleTheme();
+      return;
+    }
+    if (el.id === 'modern-sound-btn') {
+      const enabled = sound.toggle();
+      showToast(enabled ? 'Sesler açıldı.' : 'Sesler kapatıldı.');
+      renderSheet();
+      return;
+    }
+    if (el.id === 'pwa-install' && deferredInstallPrompt) {
+      await deferredInstallPrompt.prompt();
+      deferredInstallPrompt = null;
+      renderSheet();
+      return;
+    }
+
+    if (el.dataset.jobsSub) {
+      jobsSubTab = el.dataset.jobsSub as JobsSubTab;
+      renderSheet();
+      return;
+    }
+    if (el.dataset.fleetSub) {
+      fleetSubTab = el.dataset.fleetSub as FleetSubTab;
+      renderSheet();
+      return;
+    }
+    if (el.dataset.companySub) {
+      companySubTab = el.dataset.companySub as CompanySubTab;
+      renderSheet();
+      return;
+    }
+    if (el.dataset.menuSub) {
+      menuSubTab = el.dataset.menuSub as MenuSubTab;
+      renderSheet();
+      return;
+    }
+
+    if (el.dataset.jumpSection) {
+      const target = el.dataset.jumpSection;
+      if (target === 'finance' || target === 'branches') {
+        companySubTab = target === 'branches' ? 'branches' : 'bank';
+        openSection('company');
+      } else if (target === 'fleet') {
+        fleetSubTab = 'trucks';
+        openSection('fleet');
+      } else {
+        openSection('jobs');
+      }
+      return;
+    }
+
+    if (el.dataset.dismissOnboarding) {
+      state.onboardingDismissed = true;
+      renderSheet();
+      return;
+    }
+    if (el.dataset.focusPlayer) {
+      handleFocusPlayerAction();
+      return;
+    }
+    if (el.dataset.jobFilter) {
+      jobFilter = el.dataset.jobFilter as JobFilterMode;
+      renderSheet();
+      return;
+    }
+    if (el.dataset.jobSort) {
+      const nextKey = el.dataset.jobSort as JobSortKey;
+      if (jobSortKey === nextKey) jobSortDir = jobSortDir === 'desc' ? 'asc' : 'desc';
+      else {
+        jobSortKey = nextKey;
+        jobSortDir = 'desc';
+      }
+      renderSheet();
+      return;
+    }
+
+    if (el.dataset.freelanceJob) {
+      const job = state.marketJobs[el.dataset.freelanceJob];
+      if (!job) return;
+      const w = estimateCargoWeightTons(job.trailerType, job.cargoName, job.distanceKm);
+      const eta = Math.max(1, Math.ceil(job.distanceKm / 78));
+      askDispatchConfirm({
+        title: '📦 Serbest Sefer Onayı',
+        route: `${CITY_MAP[job.originCityId]?.name} → ${CITY_MAP[job.destCityId]?.name}`,
+        details: `${job.cargoName} • ⚖️ ${w} ton • ${job.distanceKm} km (~${eta} oyun saati)`,
+        rewardText: `Kazanç: ${job.freelancerReward.toLocaleString('tr-TR')} ₺`,
+        onConfirm: () => {
+          const res = startFreelanceJob(state, job.id);
+          if (res.ok) {
+            sound.playDispatch();
+            showToast('Serbest sefer başladı!');
+          } else {
+            showToast(`Hata: ${res.error}`);
+          }
+          renderHud();
+          renderSheet();
+        },
+      });
+      return;
+    }
+    if (el.dataset.dispatchTruck && el.dataset.job) {
+      const truckId = el.dataset.dispatchTruck;
+      const job = state.marketJobs[el.dataset.job];
+      if (!job) return;
+      const w = estimateCargoWeightTons(job.trailerType, job.cargoName, job.distanceKm);
+      const eta = Math.max(1, Math.ceil(job.distanceKm / 82));
+      askDispatchConfirm({
+        title: '🚛 Tam Filo Sefer Onayı',
+        route: `${CITY_MAP[job.originCityId]?.name} → ${CITY_MAP[job.destCityId]?.name}`,
+        details: `${job.cargoName} • ⚖️ ${w} ton • ${job.distanceKm} km (~${eta} oyun saati)`,
+        rewardText: `Brüt Navlun: ${job.grossReward.toLocaleString('tr-TR')} ₺`,
+        onConfirm: () => {
+          const res = dispatchCargoJob(state, truckId, job.id);
+          if (res.ok) {
+            sound.playDispatch();
+            showToast('Şirket tırı sefere çıktı!');
+          } else {
+            showToast(`Hata: ${res.error}`);
+          }
+          renderHud();
+          renderSheet();
+        },
+      });
+      return;
+    }
+    if (el.dataset.dispatchTractor && el.dataset.job) {
+      const truckId = el.dataset.dispatchTractor;
+      const job = state.marketJobs[el.dataset.job];
+      if (!job) return;
+      const w = estimateCargoWeightTons(job.trailerType, job.cargoName, job.distanceKm);
+      const eta = Math.max(1, Math.ceil(job.distanceKm / 80));
+      askDispatchConfirm({
+        title: '🚛 Çekici (Dorsesiz) Sefer Onayı',
+        route: `${CITY_MAP[job.originCityId]?.name} → ${CITY_MAP[job.destCityId]?.name}`,
+        details: `${job.cargoName} • ⚖️ ${w} ton • ${job.distanceKm} km (~${eta} oyun saati)`,
+        rewardText: `Kazanç: ${job.tractorOnlyReward.toLocaleString('tr-TR')} ₺`,
+        onConfirm: () => {
+          const res = dispatchTractorOnlyJob(state, truckId, job.id);
+          if (res.ok) sound.playDispatch();
+          showToast(res.ok ? 'Çekici sefere çıktı!' : `Hata: ${res.error}`);
+          renderHud();
+          renderSheet();
+        },
+      });
+      return;
+    }
+
+    if (el.dataset.acceptContract) {
+      const res = acceptContract(state, el.dataset.acceptContract);
+      showToast(res.ok ? 'Kontrat imzalandı!' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.dispatchContract && el.dataset.contractTruck) {
+      const cnt = state.activeContracts[el.dataset.dispatchContract];
+      const truckId = el.dataset.contractTruck;
+      if (!cnt) return;
+      const w = estimateCargoWeightTons(cnt.trailerType, cnt.cargoName, cnt.distanceKm);
+      askDispatchConfirm({
+        title: '📑 Kontrat Seferi Onayı',
+        route: `${CITY_MAP[cnt.originCityId]?.name} → ${CITY_MAP[cnt.destCityId]?.name}`,
+        details: `${cnt.clientName} • ${cnt.cargoName} • ⚖️ ${w} ton • ${cnt.distanceKm} km`,
+        rewardText: `Sefer Geliri: ${cnt.rewardPerTrip.toLocaleString('tr-TR')} ₺`,
+        onConfirm: () => {
+          const res = dispatchContractTrip(state, truckId, cnt.id);
+          if (res.ok) sound.playDispatch();
+          showToast(res.ok ? 'Kontrat seferi başladı!' : `Hata: ${res.error}`);
+          renderHud();
+          renderSheet();
+        },
+      });
+      return;
+    }
+    if (el.dataset.enterTender) {
+      const res = enterTender(state, el.dataset.enterTender);
+      showToast(res.ok ? 'Büyük ihaleye girildi!' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.dispatchTender && el.dataset.tenderTruck) {
+      const tnd = state.activeTenders[el.dataset.dispatchTender];
+      const truckId = el.dataset.tenderTruck;
+      if (!tnd) return;
+      const w = estimateCargoWeightTons(tnd.trailerType, tnd.title, 400);
+      askDispatchConfirm({
+        title: '🏛️ İhale Seferi Onayı',
+        route: `${CITY_MAP[tnd.originCityId]?.name} → ${CITY_MAP[tnd.destCityId]?.name}`,
+        details: `${tnd.title} • ⚖️ ${w} ton`,
+        rewardText: `Sefer Geliri: ${tnd.rewardPerTrip.toLocaleString('tr-TR')} ₺`,
+        onConfirm: () => {
+          const res = dispatchTenderTrip(state, truckId, tnd.id);
+          if (res.ok) sound.playDispatch();
+          showToast(res.ok ? 'İhale seferi başladı!' : `Hata: ${res.error}`);
+          renderHud();
+          renderSheet();
+        },
+      });
+      return;
+    }
+
+    if (el.dataset.foundCompany) {
+      const res = foundCompany(state, 'Anadolu Lojistik A.Ş.', el.dataset.foundCompany);
+      if (res.ok) showToast('Şirket kuruldu! Ana Merkez açıldı.');
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.openBranch) {
+      const res = openBranch(state, el.dataset.openBranch);
+      showToast(res.ok ? 'Yeni şube açıldı!' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.upgradeBranch) {
+      const res = upgradeBranchGarage(state, el.dataset.upgradeBranch);
+      showToast(res.ok ? 'Garaj yükseltildi!' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.hireManager) {
+      const res = hireBranchManager(state, el.dataset.hireManager);
+      if (res.ok) {
+        runBranchManagers(state);
+        sound.playCoin();
+        showToast('Şube müdürü atandı!');
+      } else {
+        sound.playAlert();
+        showToast(`Hata: ${res.error}`);
+      }
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.fireManager) {
+      const res = fireBranchManager(state, el.dataset.fireManager);
+      if (res.ok) showToast('Şube müdürü görevden alındı.');
+      renderSheet();
+      return;
+    }
+    if (el.dataset.mgrModeBranch && el.dataset.mgrMode) {
+      const res = setBranchManagerMode(state, el.dataset.mgrModeBranch, el.dataset.mgrMode as ManagerMode);
+      if (res.ok) {
+        if (el.dataset.mgrMode !== 'paused') runBranchManagers(state);
+        showToast('Müdür modu güncellendi.');
+      }
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.runManagersNow) {
+      const before = Object.keys(state.activeTrips).length;
+      runBranchManagers(state);
+      const added = Object.keys(state.activeTrips).length - before;
+      if (added > 0) sound.playDispatch();
+      showToast(added > 0 ? `${added} araç sefere çıkarıldı!` : 'Uygun boş araç yok.');
+      renderHud();
+      renderSheet();
+      return;
+    }
+
+    if (el.dataset.buyTruck) {
+      const res = buyTruck(state, el.dataset.buyTruck, ensureDeliveryBranch());
+      showToast(res.ok ? 'Yeni çekici garaja teslim edildi.' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.buyTrailerUsed) {
+      const res = buyTrailer(state, el.dataset.buyTrailerUsed as TrailerType, ensureDeliveryBranch(), true);
+      showToast(res.ok ? '2. El dorse garaja teslim edildi.' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.buyTrailer) {
+      const res = buyTrailer(state, el.dataset.buyTrailer as TrailerType, ensureDeliveryBranch(), false);
+      showToast(res.ok ? 'Yeni dorse garaja teslim edildi.' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.hireDriver) {
+      const res = hireDriver(state, ensureDeliveryBranch());
+      showToast(res.ok ? 'Yeni şoför işe alındı.' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+
+    if (el.dataset.attachSelectTruck) {
+      const sel = document.getElementById(`sel-trailer-${el.dataset.attachSelectTruck}`) as HTMLSelectElement | null;
+      if (sel?.value) {
+        const res = attachTrailer(state, el.dataset.attachSelectTruck, sel.value);
+        showToast(res.ok ? 'Dorse bağlandı.' : `Hata: ${res.error}`);
+        renderSheet();
+      }
+      return;
+    }
+    if (el.dataset.assignSelectTruck) {
+      const sel = document.getElementById(`sel-driver-${el.dataset.assignSelectTruck}`) as HTMLSelectElement | null;
+      if (sel?.value) {
+        const res = assignDriver(state, el.dataset.assignSelectTruck, sel.value);
+        showToast(res.ok ? 'Şoför atandı.' : `Hata: ${res.error}`);
+        renderSheet();
+      }
+      return;
+    }
+    if (el.dataset.detachTruck) {
+      if (detachTrailer(state, el.dataset.detachTruck).ok) showToast('Dorse ayrıldı.');
+      renderSheet();
+      return;
+    }
+    if (el.dataset.unassignTruck) {
+      if (unassignDriver(state, el.dataset.unassignTruck).ok) showToast('Şoför indirildi.');
+      renderSheet();
+      return;
+    }
+    if (el.dataset.deadheadTruck && el.dataset.dest) {
+      const res = dispatchDeadhead(state, el.dataset.deadheadTruck, el.dataset.dest);
+      showToast(res.ok ? 'Boş nakil başladı.' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.transferDriver && el.dataset.dest) {
+      const res = transferDriver(state, el.dataset.transferDriver, el.dataset.dest);
+      showToast(res.ok ? 'Şoför transferi başladı.' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.trainDriver && el.dataset.cert) {
+      const res = trainDriver(state, el.dataset.trainDriver, el.dataset.cert as DriverCert);
+      showToast(res.ok ? 'Belge alındı!' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+
+    if (el.dataset.takeLoan) {
+      const res = takeLoan(state, el.dataset.takeLoan as LoanPackageId);
+      showToast(res.ok ? 'Kredi hesabına yatırıldı!' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.repayLoan) {
+      const res = repayLoanEarly(state, el.dataset.repayLoan);
+      showToast(res.ok ? 'Kredi erken kapatıldı!' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.payOverdueLoan) {
+      const res = payOverdueLoanInstallment(state, el.dataset.payOverdueLoan);
+      showToast(res.ok ? 'Geciken taksit ödendi!' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+
+    if (el.dataset.saveSlot) {
+      await saveToSlot(el.dataset.saveSlot, 'manual', `Kayıt ${el.dataset.saveSlot}`, state);
+      await refreshSaveList();
+      showToast('Oyun kaydedildi.');
+      return;
+    }
+    if (el.dataset.loadSlot) {
+      const loaded = await loadFromSlot(el.dataset.loadSlot);
+      if (loaded) {
+        state = loaded;
+        selectedCityId = state.drivers['player'].cityId;
+        mapRenderer.setSelectedCity(selectedCityId);
+        renderHud();
+        renderSheet();
+        showToast('Kayıt yüklendi.');
+      }
+      return;
+    }
+    if (el.dataset.exportJson) {
+      const blob = new Blob([serializeState(state)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `anadolu-lojistik-${state.calendar.year}-${state.calendar.month}-${state.calendar.day}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Kayıt dosyası indirildi.');
+      return;
+    }
+    if (el.dataset.importJson) {
+      importInput.click();
+      return;
+    }
+    if (el.dataset.newGame) {
+      const mode = el.dataset.newGame === 'test' ? 'test' : 'career';
+      state = createInitialState(Date.now() % 100000, mode);
+      selectedCityId = state.drivers['player'].cityId;
+      mapRenderer.setSelectedCity(selectedCityId);
+      renderHud();
+      renderSheet();
+      showToast(mode === 'test' ? '🧪 Test Modu başlatıldı (5M ₺).' : 'Yeni Kariyer başlatıldı.');
+    }
+  });
+
+  importInput.addEventListener('change', async () => {
+    const file = importInput.files?.[0];
+    if (!file) return;
+    try {
+      state = deserializeState(await file.text());
+      selectedCityId = state.drivers['player'].cityId;
+      mapRenderer.setSelectedCity(selectedCityId);
+      renderHud();
+      renderSheet();
+      showToast('JSON kaydı içe aktarıldı.');
+    } catch {
+      showToast('Kayıt dosyası okunamadı.');
+    } finally {
+      importInput.value = '';
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    const key = e.key.toLowerCase();
+    if (e.code === 'Space') {
+      e.preventDefault();
+      state.speed = state.speed === 0 ? lastNonZeroSpeed : 0;
+      renderHud();
+    } else if (key === '1') { state.speed = 1; lastNonZeroSpeed = 1; renderHud(); }
+    else if (key === '2') { state.speed = 2; lastNonZeroSpeed = 2; renderHud(); }
+    else if (key === '3') { state.speed = 4; lastNonZeroSpeed = 4; renderHud(); }
+    else if (key === '4') { state.speed = 8; lastNonZeroSpeed = 8; renderHud(); }
+    else if (key === '5') { state.speed = 16; lastNonZeroSpeed = 16; renderHud(); }
+    else if (key === '6') { state.speed = 32; lastNonZeroSpeed = 32; renderHud(); }
+    else if (key === 'escape') openSection('map');
+    else if (key === 'j') openSection('jobs');
+    else if (key === 'f') openSection('fleet');
+    else if (key === 'b') openSection('company');
+  });
+
+  let lastTime = performance.now();
+  let uiAccum = 0;
+
+  function loop(now: number): void {
+    const dtSec = Math.min((now - lastTime) / 1000, 0.25);
+    lastTime = now;
+
+    if (state.speed > 0) {
+      const prevJobs = state.stats.completedJobs;
+      const prevAchCount = state.unlockedAchievements.length;
+      const prevCritCount = state.lastCriticalAlertIds.length;
+
+      stepSimulation(state, (dtSec / 12) * state.speed);
+
+      if (state.unlockedAchievements.length > prevAchCount) {
+        const newestId = state.unlockedAchievements[state.unlockedAchievements.length - 1];
+        const def = ACHIEVEMENT_MAP[newestId];
+        sound.playAchievement();
+        if (def) showToast(`🏆 Başarım Açıldı: ${def.title}`);
+      } else if (state.stats.completedJobs > prevJobs) {
+        sound.playCoin();
+      }
+
+      if (state.lastCriticalAlertIds.length > prevCritCount) {
+        sound.playAlert();
+      }
+
+      const currentWeek = Math.floor(state.calendar.totalHours / (24 * 7));
+      if (currentWeek > lastAutoSaveWeek) {
+        lastAutoSaveWeek = currentWeek;
+        void triggerAutoSave();
+      }
+    }
+
+    mapRenderer.render(state);
+
+    uiAccum += dtSec;
+    if (uiAccum >= 0.4) {
+      uiAccum = 0;
+      renderHud();
+      if (activeNav === 'map' && contextTarget?.type === 'trip') {
+        renderContextCard();
+      } else if (!isPointerDownInSheet && activeNav !== 'map') {
+        if (activeNav === 'jobs' || (activeNav === 'fleet' && fleetSubTab === 'trips')) {
+          renderSheet();
+        }
+      }
+    }
+
+    requestAnimationFrame(loop);
+  }
+
+  void refreshSaveList();
+  renderHud();
+  requestAnimationFrame(loop);
+}

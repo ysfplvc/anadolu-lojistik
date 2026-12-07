@@ -210,6 +210,9 @@ export class TurkeyMapRenderer {
   private staticDirty = true;
   private selectedCityId: string | null = null;
   private onCitySelect: (cityId: string) => void;
+  private onTripSelect?: (tripId: string) => void;
+  private latestState: GameState | null = null;
+  private followTripId: string | null = null;
 
   private activePointers = new Map<number, Vec2>();
   private isDragging = false;
@@ -248,6 +251,24 @@ export class TurkeyMapRenderer {
 
   public setSelectedCity(cityId: string | null): void {
     this.selectedCityId = cityId;
+  }
+
+  public setOnTripSelect(cb: (tripId: string) => void): void {
+    this.onTripSelect = cb;
+  }
+
+  public setFollowTrip(tripId: string | null): void {
+    this.followTripId = tripId;
+  }
+
+  public focusOnTrip(state: GameState, tripId: string): void {
+    const trip = state.activeTrips[tripId];
+    if (!trip) return;
+    const pose = this.getTripPose(trip);
+    if (!pose) return;
+    this.camX = pose.pos.x;
+    this.camY = pose.pos.y;
+    this.zoom = Math.max(this.zoom, 1.75);
   }
 
   public fitTurkey(): void {
@@ -353,7 +374,10 @@ export class TurkeyMapRenderer {
       if (this.activePointers.size === 1 && this.isDragging) {
         const dx = pos.x - this.lastPanPos.x;
         const dy = pos.y - this.lastPanPos.y;
-        if (Math.hypot(dx, dy) > 3) this.dragMoved = true;
+        if (Math.hypot(dx, dy) > 3) {
+          this.dragMoved = true;
+          this.followTripId = null;
+        }
         this.camX -= dx / this.zoom;
         this.camY -= dy / this.zoom;
         this.lastPanPos = pos;
@@ -394,8 +418,27 @@ export class TurkeyMapRenderer {
   }
 
   private pickCityAt(sx: number, sy: number): void {
+    if (this.onTripSelect && this.latestState) {
+      let bestTripId: string | null = null;
+      let bestTripDist = 26;
+      for (const trip of Object.values(this.latestState.activeTrips)) {
+        const pose = this.getTripPose(trip);
+        if (!pose) continue;
+        const sp = this.worldToScreen(pose.pos.x, pose.pos.y);
+        const d = Math.hypot(sp.x - sx, sp.y - sy);
+        if (d < bestTripDist) {
+          bestTripDist = d;
+          bestTripId = trip.id;
+        }
+      }
+      if (bestTripId) {
+        this.onTripSelect(bestTripId);
+        return;
+      }
+    }
+
     let bestId: string | null = null;
-    let bestDist = 24;
+    let bestDist = 28;
     for (const city of CITIES) {
       const sp = this.worldToScreen(CITY_POS[city.id].x, CITY_POS[city.id].y);
       const d = Math.hypot(sp.x - sx, sp.y - sy);
@@ -569,6 +612,20 @@ export class TurkeyMapRenderer {
   }
 
   public render(state: GameState): void {
+    this.latestState = state;
+    if (this.followTripId) {
+      const followed = state.activeTrips[this.followTripId];
+      if (followed) {
+        const pose = this.getTripPose(followed);
+        if (pose) {
+          this.camX += (pose.pos.x - this.camX) * 0.18;
+          this.camY += (pose.pos.y - this.camY) * 0.18;
+        }
+      } else {
+        this.followTripId = null;
+      }
+    }
+
     if (this.staticDirty) {
       this.rebuildStaticCache();
     }
