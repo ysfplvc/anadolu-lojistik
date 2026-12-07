@@ -19,6 +19,7 @@ export interface CityDef {
   specialties: TrailerType[];
   isPort?: boolean;
   isBorder?: boolean;
+  isJunction?: boolean;
   borderTargetRegion?: string; // Uluslararası genişleme hazırlığı (Balkanlar/Kafkasya/Orta Doğu)
 }
 

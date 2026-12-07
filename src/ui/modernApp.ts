@@ -497,32 +497,39 @@ export function mountModernApp(root: HTMLElement): void {
     const selCity = mapRenderer.getSelectedEditorCity();
 
     let subHtml = '';
-    if (editorMode === 'move_city' || editorMode === 'add_city') {
+    if (editorMode === 'move_city' || editorMode === 'add_city' || editorMode === 'add_junction') {
       const modeHint =
-        editorMode === 'add_city'
-          ? 'Haritada boş bir yere tıklayın → yeni şehir/sınır kapısı eklenir.'
-          : 'Şehri sürükleyip taşıyın veya tıklayıp adını / sınır kapısı durumunu düzenleyin.';
+        editorMode === 'add_junction'
+          ? 'İki şehir arasındaki bir yolun üzerine tıklayın → yol otomatik ikiye bölünüp kavşak (◆) eklenir!'
+          : editorMode === 'add_city'
+            ? 'Haritada boş bir yere tıklayın → yeni şehir/sınır kapısı eklenir.'
+            : 'Şehri veya kavşağı (◆) sürükleyip taşıyın ya da tıklayıp düzenleyin.';
       if (selCity) {
         subHtml = `
           <div class="editor-subrow">
-            <input id="ed-city-name" class="editor-input" style="flex:1; min-width:130px;" value="${selCity.name.replace(/"/g, '&quot;')}" placeholder="Şehir adı" />
+            <input id="ed-city-name" class="editor-input" style="flex:1; min-width:130px;" value="${selCity.name.replace(/"/g, '&quot;')}" placeholder="Ad" />
             <button class="btn primary" data-ed-save-city="1">💾 Adı Kaydet</button>
             <button class="btn danger" data-ed-del-city="1">🗑️ Sil</button>
           </div>
           <div class="editor-subrow">
             <div class="filter-row">
-              <button class="filter-btn ${selCity.isBorder ? 'active' : ''}" data-ed-toggle-border="1">🛂 Sınır Kapısı ${selCity.isBorder ? '✓' : ''}</button>
+              <button class="filter-btn ${selCity.isJunction ? 'active' : ''}" data-ed-toggle-junction="1">🔀 Kavşak ${selCity.isJunction ? '✓' : ''}</button>
+              <button class="filter-btn ${selCity.isBorder ? 'active' : ''}" data-ed-toggle-border="1">🛂 Sınır ${selCity.isBorder ? '✓' : ''}</button>
               <button class="filter-btn ${selCity.isPort ? 'active' : ''}" data-ed-toggle-port="1">⚓ Liman ${selCity.isPort ? '✓' : ''}</button>
             </div>
-            <div class="filter-row">
-              <span class="muted" style="font-size:11px;">Önem:</span>
-              ${[1, 2, 3, 4, 5]
-                .map(
-                  (w) =>
-                    `<button class="filter-btn ${selCity.economyWeight === w ? 'active' : ''}" style="min-height:28px; padding:2px 8px;" data-ed-city-weight="${w}">${w}</button>`
-                )
-                .join('')}
-            </div>
+            ${
+              selCity.isJunction
+                ? ''
+                : `<div class="filter-row">
+                    <span class="muted" style="font-size:11px;">Önem:</span>
+                    ${[1, 2, 3, 4, 5]
+                      .map(
+                        (w) =>
+                          `<button class="filter-btn ${selCity.economyWeight === w ? 'active' : ''}" style="min-height:28px; padding:2px 8px;" data-ed-city-weight="${w}">${w}</button>`
+                      )
+                      .join('')}
+                  </div>`
+            }
           </div>
         `;
       } else {
@@ -572,7 +579,7 @@ export function mountModernApp(root: HTMLElement): void {
 
     editorDock.innerHTML = `
       <div class="row" style="flex-wrap:wrap; gap:6px;">
-        <strong style="font-size:12.5px; color:var(--accent);">🛠️ Editör (${stats.cities} İl • ${stats.roads} Yol • ${stats.borders} Sınır)</strong>
+        <strong style="font-size:12.5px; color:var(--accent);">🛠️ Editör (${stats.cities} İl • ${stats.junctions} Kavşak • ${stats.roads} Yol)</strong>
         <div class="row" style="gap:4px;">
           <button class="btn" style="min-height:30px; padding:3px 7px; font-size:11px;" data-ed-undo="1" ${mapRenderer.canUndoEditor() ? '' : 'disabled'} title="Geri Al (Ctrl+Z)">↩️ Geri</button>
           <button class="btn" style="min-height:30px; padding:3px 7px; font-size:11px;" data-ed-import="1" title="JSON Yükle">📤 Yükle</button>
@@ -587,6 +594,7 @@ export function mountModernApp(root: HTMLElement): void {
         <button class="btn ${editorMode === 'delete_road' ? 'primary' : ''}" data-ed-mode="delete_road">🗑️ Yol</button>
         <button class="btn ${editorMode === 'move_city' ? 'primary' : ''}" data-ed-mode="move_city">📍 Şehir</button>
         <button class="btn ${editorMode === 'add_city' ? 'primary' : ''}" data-ed-mode="add_city">➕ Şehir</button>
+        <button class="btn ${editorMode === 'add_junction' ? 'primary' : ''}" data-ed-mode="add_junction">🔀 Kavşak</button>
       </div>
       ${subHtml}
     `;
@@ -624,6 +632,11 @@ export function mountModernApp(root: HTMLElement): void {
     if (btn.dataset.edDelCity) {
       mapRenderer.deleteSelectedCity();
       renderEditorDock();
+      return;
+    }
+    if (btn.dataset.edToggleJunction) {
+      const c = mapRenderer.getSelectedEditorCity();
+      if (c) mapRenderer.updateSelectedCity({ isJunction: !c.isJunction });
       return;
     }
     if (btn.dataset.edToggleBorder) {

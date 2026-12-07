@@ -62,6 +62,7 @@ export function parseCustomMapJson(raw: string): CustomMapData | null {
         specialties: Array.isArray(c.specialties) && c.specialties.length > 0 ? [...c.specialties] : ['curtainsider'],
         isPort: Boolean(c.isPort),
         isBorder: Boolean(c.isBorder),
+        isJunction: Boolean(c.isJunction),
         borderTargetRegion: c.isBorder ? c.borderTargetRegion ?? 'Uluslararası Koridor' : undefined,
       }));
 

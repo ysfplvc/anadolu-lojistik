@@ -455,14 +455,20 @@ body {
 
 .editor-modes {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
 }
 
 .editor-modes .btn {
   min-height: 36px;
-  padding: 4px 4px;
-  font-size: 11px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+}
+
+@media (min-width: 900px) {
+  .editor-modes {
+    grid-template-columns: repeat(6, 1fr);
+  }
 }
 
 .editor-input {

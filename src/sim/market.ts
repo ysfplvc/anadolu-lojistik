@@ -13,15 +13,15 @@ function nextId(state: GameState, prefix: string): string {
 function pickWeightedCity(state: GameState, excludeId?: string) {
   let totalWeight = 0;
   for (const c of CITIES) {
-    if (c.id !== excludeId) totalWeight += c.economyWeight;
+    if (c.id !== excludeId && !c.isJunction) totalWeight += c.economyWeight;
   }
   let roll = nextRandom(state) * totalWeight;
   for (const c of CITIES) {
-    if (c.id === excludeId) continue;
+    if (c.id === excludeId || c.isJunction) continue;
     roll -= c.economyWeight;
     if (roll <= 0) return c;
   }
-  return CITIES[0];
+  return CITIES.find((c) => !c.isJunction) ?? CITIES[0];
 }
 
 export function generateSpotJob(state: GameState, forcedOriginCityId?: string): SpotJob | null {
@@ -124,6 +124,7 @@ export function refreshMarket(state: GameState): void {
   }
 
   for (const city of CITIES) {
+    if (city.isJunction) continue;
     const target = targetByWeight[city.economyWeight] ?? 4;
     const current = countsByCity[city.id] ?? 0;
     for (let i = current; i < target; i++) {

@@ -24,7 +24,7 @@ import {
 import type { ActiveTrip, GameState } from '../sim/types';
 
 export type MapTheme = 'light' | 'dark';
-export type EditorMode = 'move_city' | 'add_city' | 'edit_road' | 'add_road' | 'delete_road';
+export type EditorMode = 'move_city' | 'add_city' | 'add_junction' | 'edit_road' | 'add_road' | 'delete_road';
 
 interface Vec2 {
   x: number;
@@ -412,7 +412,9 @@ export class TurkeyMapRenderer {
     this.draggingWaypointIdx = null;
     this.editorAddStartCityId = null;
     if (mode !== 'edit_road') this.editorSelectedRoadId = null;
-    if (mode !== 'move_city' && mode !== 'add_city') this.editorSelectedCityId = null;
+    if (mode !== 'move_city' && mode !== 'add_city' && mode !== 'add_junction') {
+      this.editorSelectedCityId = null;
+    }
   }
 
   public setEditorRoadClass(cls: RoadClass): void {
@@ -437,9 +439,10 @@ export class TurkeyMapRenderer {
     return this.cityMap[id]?.name ?? id;
   }
 
-  public getEditorStats(): { cities: number; roads: number; borders: number } {
+  public getEditorStats(): { cities: number; junctions: number; roads: number; borders: number } {
     return {
-      cities: this.customMap.cities.length,
+      cities: this.customMap.cities.filter((c) => !c.isJunction).length,
+      junctions: this.customMap.cities.filter((c) => c.isJunction).length,
       roads: this.customMap.roads.length,
       borders: this.customMap.cities.filter((c) => c.isBorder).length,
     };
@@ -449,6 +452,7 @@ export class TurkeyMapRenderer {
     name?: string;
     isBorder?: boolean;
     isPort?: boolean;
+    isJunction?: boolean;
     economyWeight?: number;
   }): void {
     const city = this.getSelectedEditorCity();
@@ -463,6 +467,14 @@ export class TurkeyMapRenderer {
     }
     if (typeof patch.isPort === 'boolean') {
       city.isPort = patch.isPort;
+    }
+    if (typeof patch.isJunction === 'boolean') {
+      city.isJunction = patch.isJunction;
+      if (patch.isJunction) {
+        city.isBorder = false;
+        city.isPort = false;
+        city.economyWeight = 1;
+      }
     }
     if (typeof patch.economyWeight === 'number') {
       city.economyWeight = Math.max(1, Math.min(5, Math.round(patch.economyWeight)));
@@ -839,6 +851,69 @@ export class TurkeyMapRenderer {
   }
 
   private handleEditorTap(sx: number, sy: number): void {
+    if (this.editorMode === 'add_junction') {
+      const w = this.screenToWorld(sx, sy);
+      const geo = unproject(w.x, w.y);
+      const hitRoadId = this.findNearestRoadId(sx, sy, 18);
+      const jCount = this.customMap.cities.filter((c) => c.isJunction).length + 1;
+      const newName = `Kavşak ${jCount}`;
+      const id = createCityId(`kavsak_${jCount}`, this.customMap.cities);
+
+      this.pushUndo();
+      this.customMap.cities.push({
+        id,
+        name: newName,
+        region: 'ic_anadolu',
+        lat: geo.lat,
+        lon: geo.lon,
+        economyWeight: 1,
+        specialties: ['curtainsider'],
+        isJunction: true,
+      });
+
+      if (hitRoadId) {
+        const idx = this.customMap.roads.findIndex((r) => r.id === hitRoadId);
+        if (idx >= 0) {
+          const orig = this.customMap.roads.splice(idx, 1)[0];
+          delete this.customMap.waypoints[orig.id];
+          const fromC = this.cityMap[orig.from];
+          const toC = this.cityMap[orig.to];
+          const d1 = fromC ? estimateKmBetween(fromC, geo) : Math.max(15, Math.round(orig.distanceKm / 2));
+          const d2 = toC ? estimateKmBetween(geo, toC) : Math.max(15, orig.distanceKm - d1);
+          const id1 = createRoadId(orig.from, id, orig.roadClass, this.customMap.roads);
+          this.customMap.roads.push({
+            id: id1,
+            from: orig.from,
+            to: id,
+            distanceKm: d1,
+            roadClass: orig.roadClass,
+            speedLimitKmh: orig.speedLimitKmh,
+            passName: orig.passName,
+          });
+          const id2 = createRoadId(id, orig.to, orig.roadClass, this.customMap.roads);
+          this.customMap.roads.push({
+            id: id2,
+            from: id,
+            to: orig.to,
+            distanceKm: d2,
+            roadClass: orig.roadClass,
+            speedLimitKmh: orig.speedLimitKmh,
+          });
+        }
+      }
+
+      this.editorSelectedCityId = id;
+      this.selectedCityId = id;
+      saveCustomMapData(this.customMap);
+      this.rebuildGeometry();
+      this.onEditorChange?.(
+        hitRoadId
+          ? `${newName} eklendi ve yol ikiye bölündü — şimdi ➕ Yol ile ayrım çekebilirsiniz`
+          : `${newName} eklendi — ➕ Yol ile diğer şehirlere bağlayabilirsiniz`
+      );
+      return;
+    }
+
     if (this.editorMode === 'add_city') {
       const w = this.screenToWorld(sx, sy);
       const geo = unproject(w.x, w.y);
@@ -989,7 +1064,7 @@ export class TurkeyMapRenderer {
     }
 
     const bestId = this.findNearestCityId(sx, sy, 28);
-    if (bestId) {
+    if (bestId && !this.cityMap[bestId]?.isJunction) {
       this.selectedCityId = bestId;
       this.onCitySelect(bestId);
     }
@@ -1231,6 +1306,37 @@ export class TurkeyMapRenderer {
       if (!pos) continue;
       const sp = this.worldToScreen(pos.x, pos.y);
       if (sp.x < -70 || sp.x > this.width + 70 || sp.y < -50 || sp.y > this.height + 50) continue;
+
+      if (city.isJunction) {
+        if (this.editorMode) {
+          const isSelJ = this.editorSelectedCityId === city.id;
+          ctx.save();
+          ctx.translate(sp.x, sp.y);
+          ctx.rotate(Math.PI / 4);
+          ctx.fillStyle = isSelJ ? '#fbbf24' : '#a855f7';
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2;
+          ctx.fillRect(-5.5, -5.5, 11, 11);
+          ctx.strokeRect(-5.5, -5.5, 11, 11);
+          ctx.restore();
+          if (isSelJ || this.zoom >= 1.4) {
+            ctx.font = '600 9.5px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.lineWidth = 2.8;
+            ctx.strokeStyle = pal.labelHalo;
+            ctx.strokeText(city.name, sp.x, sp.y - 9);
+            ctx.fillStyle = '#c084fc';
+            ctx.fillText(city.name, sp.x, sp.y - 9);
+          }
+        } else {
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, 2.4, 0, Math.PI * 2);
+          ctx.fillStyle = pal.cityDot;
+          ctx.fill();
+        }
+        continue;
+      }
 
       const branch = state.branches[city.id];
       const isSelected = this.selectedCityId === city.id;
