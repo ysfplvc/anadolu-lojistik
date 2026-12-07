@@ -24,7 +24,9 @@ import {
 import type { ActiveTrip, GameState } from '../sim/types';
 
 export type MapTheme = 'light' | 'dark';
-export type EditorMode = 'move_city' | 'add_city' | 'add_junction' | 'edit_road' | 'add_road' | 'delete_road';
+export type EditorMode = 'edit_road' | 'road_add_delete' | 'edit_node' | 'node_add_delete';
+export type RoadAddDelSub = 'add' | 'delete';
+export type NodeAddDelSub = 'add_city' | 'add_junction' | 'delete';
 
 interface Vec2 {
   x: number;
@@ -281,6 +283,8 @@ export class TurkeyMapRenderer {
   private dragUndoSaved = false;
 
   private editorMode: EditorMode | null = null;
+  private editorRoadSub: RoadAddDelSub = 'add';
+  private editorNodeSub: NodeAddDelSub = 'add_city';
   private editorRoadClass: RoadClass = 'divided';
   private editorSelectedRoadId: string | null = null;
   private editorSelectedCityId: string | null = null;
@@ -412,9 +416,18 @@ export class TurkeyMapRenderer {
     this.draggingWaypointIdx = null;
     this.editorAddStartCityId = null;
     if (mode !== 'edit_road') this.editorSelectedRoadId = null;
-    if (mode !== 'move_city' && mode !== 'add_city' && mode !== 'add_junction') {
+    if (mode !== 'edit_node' && mode !== 'node_add_delete') {
       this.editorSelectedCityId = null;
     }
+  }
+
+  public setEditorRoadSub(sub: RoadAddDelSub): void {
+    this.editorRoadSub = sub;
+    this.editorAddStartCityId = null;
+  }
+
+  public setEditorNodeSub(sub: NodeAddDelSub): void {
+    this.editorNodeSub = sub;
   }
 
   public setEditorRoadClass(cls: RoadClass): void {
@@ -715,7 +728,7 @@ export class TurkeyMapRenderer {
       this.activePointers.set(e.pointerId, pos);
 
       if (this.activePointers.size === 1) {
-        if (this.editorMode === 'move_city') {
+        if (this.editorMode === 'edit_node') {
           const hitCity = this.findNearestCityId(pos.x, pos.y, 24);
           if (hitCity) {
             this.draggingCityId = hitCity;
@@ -851,7 +864,15 @@ export class TurkeyMapRenderer {
   }
 
   private handleEditorTap(sx: number, sy: number): void {
-    if (this.editorMode === 'add_junction') {
+    if (this.editorMode === 'node_add_delete' && this.editorNodeSub === 'delete') {
+      const hitCity = this.findNearestCityId(sx, sy, 26);
+      if (!hitCity) return;
+      this.editorSelectedCityId = hitCity;
+      this.deleteSelectedCity();
+      return;
+    }
+
+    if (this.editorMode === 'node_add_delete' && this.editorNodeSub === 'add_junction') {
       const w = this.screenToWorld(sx, sy);
       const geo = unproject(w.x, w.y);
       const hitRoadId = this.findNearestRoadId(sx, sy, 18);
@@ -914,7 +935,7 @@ export class TurkeyMapRenderer {
       return;
     }
 
-    if (this.editorMode === 'add_city') {
+    if (this.editorMode === 'node_add_delete' && this.editorNodeSub === 'add_city') {
       const w = this.screenToWorld(sx, sy);
       const geo = unproject(w.x, w.y);
       const newName = `Yeni Şehir ${this.customMap.cities.length + 1}`;
@@ -935,19 +956,19 @@ export class TurkeyMapRenderer {
       this.selectedCityId = id;
       saveCustomMapData(this.customMap);
       this.rebuildGeometry();
-      this.onEditorChange?.(`${newName} eklendi — aşağıdan adını veya sınır kapısı durumunu düzenleyebilirsiniz`);
+      this.onEditorChange?.(`${newName} eklendi`);
       return;
     }
 
-    if (this.editorMode === 'move_city') {
+    if (this.editorMode === 'edit_node') {
       const hitCity = this.findNearestCityId(sx, sy, 26);
       this.editorSelectedCityId = hitCity;
       if (hitCity) this.selectedCityId = hitCity;
-      this.onEditorChange?.(hitCity ? `Seçili şehir: ${this.cityMap[hitCity]?.name}` : undefined);
+      this.onEditorChange?.(hitCity ? `Seçili: ${this.cityMap[hitCity]?.name}` : undefined);
       return;
     }
 
-    if (this.editorMode === 'add_road') {
+    if (this.editorMode === 'road_add_delete' && this.editorRoadSub === 'add') {
       const cityId = this.findNearestCityId(sx, sy, 28);
       if (!cityId) return;
       if (!this.editorAddStartCityId) {
@@ -988,7 +1009,7 @@ export class TurkeyMapRenderer {
       return;
     }
 
-    if (this.editorMode === 'delete_road') {
+    if (this.editorMode === 'road_add_delete' && this.editorRoadSub === 'delete') {
       const roadId = this.findNearestRoadId(sx, sy, 16);
       if (!roadId) return;
       const idx = this.customMap.roads.findIndex((r) => r.id === roadId);

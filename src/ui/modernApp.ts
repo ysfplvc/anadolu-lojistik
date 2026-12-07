@@ -12,7 +12,13 @@ import {
 } from '../data/economy';
 import { TRAILER_MODELS, TRAILER_MODEL_MAP, TRUCK_MODELS, TRUCK_MODEL_MAP } from '../data/fleet';
 import { t } from '../i18n';
-import { TurkeyMapRenderer, type EditorMode, type MapTheme } from '../render/mapRenderer';
+import {
+  TurkeyMapRenderer,
+  type EditorMode,
+  type MapTheme,
+  type NodeAddDelSub,
+  type RoadAddDelSub,
+} from '../render/mapRenderer';
 import type { RoadClass } from '../data/roads';
 import {
   deserializeState,
@@ -206,6 +212,8 @@ export function mountModernApp(root: HTMLElement): void {
   let pendingConfirmAction: (() => void) | null = null;
   let editorOpen = false;
   let editorMode: EditorMode = 'edit_road';
+  let editorRoadSub: RoadAddDelSub = 'add';
+  let editorNodeSub: NodeAddDelSub = 'add_city';
   let editorAddClass: RoadClass = 'divided';
 
   function estimateCargoWeightTons(
@@ -481,6 +489,8 @@ export function mountModernApp(root: HTMLElement): void {
       closeContextCard();
       openSection('map');
       mapRenderer.setEditorMode(editorMode);
+      mapRenderer.setEditorRoadSub(editorRoadSub);
+      mapRenderer.setEditorNodeSub(editorNodeSub);
       mapRenderer.setEditorRoadClass(editorAddClass);
       renderEditorDock();
       showToast('🛠️ Harita Editörü açıldı');
@@ -497,19 +507,12 @@ export function mountModernApp(root: HTMLElement): void {
     const selCity = mapRenderer.getSelectedEditorCity();
 
     let subHtml = '';
-    if (editorMode === 'move_city' || editorMode === 'add_city' || editorMode === 'add_junction') {
-      const modeHint =
-        editorMode === 'add_junction'
-          ? 'İki şehir arasındaki bir yolun üzerine tıklayın → yol otomatik ikiye bölünüp kavşak (◆) eklenir!'
-          : editorMode === 'add_city'
-            ? 'Haritada boş bir yere tıklayın → yeni şehir/sınır kapısı eklenir.'
-            : 'Şehri veya kavşağı (◆) sürükleyip taşıyın ya da tıklayıp düzenleyin.';
+    if (editorMode === 'edit_node') {
       if (selCity) {
         subHtml = `
           <div class="editor-subrow">
             <input id="ed-city-name" class="editor-input" style="flex:1; min-width:130px;" value="${selCity.name.replace(/"/g, '&quot;')}" placeholder="Ad" />
-            <button class="btn primary" data-ed-save-city="1">💾 Adı Kaydet</button>
-            <button class="btn danger" data-ed-del-city="1">🗑️ Sil</button>
+            <button class="btn primary" data-ed-save-city="1">💾 Kaydet</button>
           </div>
           <div class="editor-subrow">
             <div class="filter-row">
@@ -533,20 +536,43 @@ export function mountModernApp(root: HTMLElement): void {
           </div>
         `;
       } else {
-        subHtml = `<div class="muted">${modeHint}</div>`;
+        subHtml = `<div class="muted">Düzenlemek veya taşımak istediğiniz şehir/kavşak (◆) noktasına dokunun veya sürükleyin.</div>`;
       }
-    } else if (editorMode === 'delete_road') {
-      subHtml = `<div class="muted">Silmek istediğiniz yolun üzerine doğrudan tıklayın / dokunun.</div>`;
-    } else if (editorMode === 'add_road') {
+    } else if (editorMode === 'node_add_delete') {
+      const nodeHint =
+        editorNodeSub === 'add_city'
+          ? 'Haritada boş bir yere tıklayın → yeni şehir eklenir.'
+          : editorNodeSub === 'add_junction'
+            ? 'Bir yolun üzerine tıklayın → yol ikiye bölünüp kavşak (◆) eklenir.'
+            : 'Silmek istediğiniz şehir veya kavşağa tıklayın.';
       subHtml = `
         <div class="editor-subrow">
           <div class="filter-row">
-            <button class="filter-btn ${editorAddClass === 'highway' ? 'active' : ''}" data-ed-add-cls="highway">🟢 Otoyol</button>
-            <button class="filter-btn ${editorAddClass === 'divided' ? 'active' : ''}" data-ed-add-cls="divided">🔴 2 Şerit</button>
-            <button class="filter-btn ${editorAddClass === 'mountain' ? 'active' : ''}" data-ed-add-cls="mountain">⚫ Tek Şerit</button>
+            <button class="filter-btn ${editorNodeSub === 'add_city' ? 'active' : ''}" data-ed-node-sub="add_city">➕ Şehir Ekle</button>
+            <button class="filter-btn ${editorNodeSub === 'add_junction' ? 'active' : ''}" data-ed-node-sub="add_junction">🔀 Kavşak Ekle</button>
+            <button class="filter-btn ${editorNodeSub === 'delete' ? 'active' : ''}" data-ed-node-sub="delete">🗑️ Sil</button>
           </div>
-          <span class="muted">1. şehre dokun → 2. şehre dokun</span>
         </div>
+        <div class="muted">${nodeHint}</div>
+      `;
+    } else if (editorMode === 'road_add_delete') {
+      subHtml = `
+        <div class="editor-subrow">
+          <div class="filter-row">
+            <button class="filter-btn ${editorRoadSub === 'add' ? 'active' : ''}" data-ed-road-sub="add">➕ Ekle</button>
+            <button class="filter-btn ${editorRoadSub === 'delete' ? 'active' : ''}" data-ed-road-sub="delete">🗑️ Sil</button>
+          </div>
+          ${
+            editorRoadSub === 'add'
+              ? `<div class="filter-row">
+                  <button class="filter-btn ${editorAddClass === 'highway' ? 'active' : ''}" data-ed-add-cls="highway">🟢 Otoyol</button>
+                  <button class="filter-btn ${editorAddClass === 'divided' ? 'active' : ''}" data-ed-add-cls="divided">🔴 2 Şerit</button>
+                  <button class="filter-btn ${editorAddClass === 'mountain' ? 'active' : ''}" data-ed-add-cls="mountain">⚫ Tek Şerit</button>
+                </div>`
+              : `<span class="muted">Silmek istediğiniz yolun üzerine dokunun.</span>`
+          }
+        </div>
+        ${editorRoadSub === 'add' ? '<div class="muted">1. şehre dokun → 2. şehre dokun</div>' : ''}
       `;
     } else if (editorMode === 'edit_road') {
       if (selRoad) {
@@ -569,11 +595,10 @@ export function mountModernApp(root: HTMLElement): void {
           <div class="editor-subrow">
             <button class="btn" data-ed-add-wp="1">➕ Kıvrım Noktası</button>
             <button class="btn" data-ed-rem-wp="1">➖ Son Nokta</button>
-            <button class="btn danger" data-ed-del-sel="1">🗑️ Yolu Sil</button>
           </div>
         `;
       } else {
-        subHtml = `<div class="muted">Düzeltmek istediğiniz yola tıklayın; çıkan sarı noktaları sürükleyip yolu bükün. Seçili yola tekrar tıklarsanız yeni kıvrım noktası eklenir.</div>`;
+        subHtml = `<div class="muted">Düzeltmek istediğiniz yola tıklayın; çıkan sarı noktaları sürükleyip yolu bükün.</div>`;
       }
     }
 
@@ -589,12 +614,10 @@ export function mountModernApp(root: HTMLElement): void {
         </div>
       </div>
       <div class="editor-modes">
-        <button class="btn ${editorMode === 'edit_road' ? 'primary' : ''}" data-ed-mode="edit_road">〰️ Yol</button>
-        <button class="btn ${editorMode === 'add_road' ? 'primary' : ''}" data-ed-mode="add_road">➕ Yol</button>
-        <button class="btn ${editorMode === 'delete_road' ? 'primary' : ''}" data-ed-mode="delete_road">🗑️ Yol</button>
-        <button class="btn ${editorMode === 'move_city' ? 'primary' : ''}" data-ed-mode="move_city">📍 Şehir</button>
-        <button class="btn ${editorMode === 'add_city' ? 'primary' : ''}" data-ed-mode="add_city">➕ Şehir</button>
-        <button class="btn ${editorMode === 'add_junction' ? 'primary' : ''}" data-ed-mode="add_junction">🔀 Kavşak</button>
+        <button class="btn ${editorMode === 'edit_road' ? 'primary' : ''}" data-ed-mode="edit_road">〰️ Yol Düzenle</button>
+        <button class="btn ${editorMode === 'road_add_delete' ? 'primary' : ''}" data-ed-mode="road_add_delete">➕➖ Yol Ekle/Sil</button>
+        <button class="btn ${editorMode === 'edit_node' ? 'primary' : ''}" data-ed-mode="edit_node">📍 Şehir/Kavşak Düzenle</button>
+        <button class="btn ${editorMode === 'node_add_delete' ? 'primary' : ''}" data-ed-mode="node_add_delete">➕➖ Şehir/Kavşak Ekle/Sil</button>
       </div>
       ${subHtml}
     `;
@@ -618,6 +641,20 @@ export function mountModernApp(root: HTMLElement): void {
     if (btn.dataset.edMode) {
       editorMode = btn.dataset.edMode as EditorMode;
       mapRenderer.setEditorMode(editorMode);
+      sound.playClick();
+      renderEditorDock();
+      return;
+    }
+    if (btn.dataset.edRoadSub) {
+      editorRoadSub = btn.dataset.edRoadSub as RoadAddDelSub;
+      mapRenderer.setEditorRoadSub(editorRoadSub);
+      sound.playClick();
+      renderEditorDock();
+      return;
+    }
+    if (btn.dataset.edNodeSub) {
+      editorNodeSub = btn.dataset.edNodeSub as NodeAddDelSub;
+      mapRenderer.setEditorNodeSub(editorNodeSub);
       sound.playClick();
       renderEditorDock();
       return;
