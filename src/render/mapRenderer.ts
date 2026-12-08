@@ -1369,10 +1369,10 @@ export class TurkeyMapRenderer {
           ctx.strokeRect(-5.5, -5.5, 11, 11);
           ctx.restore();
           if (isSelJ || this.zoom >= 1.4) {
-            ctx.font = '600 9.5px system-ui, sans-serif';
+            ctx.font = '600 11px system-ui, sans-serif';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'bottom';
-            ctx.lineWidth = 2.8;
+            ctx.lineWidth = 3.0;
             ctx.strokeStyle = pal.labelHalo;
             ctx.strokeText(city.name, sp.x, sp.y - 9);
             ctx.fillStyle = '#c084fc';
@@ -1380,9 +1380,19 @@ export class TurkeyMapRenderer {
           }
         } else {
           ctx.beginPath();
-          ctx.arc(sp.x, sp.y, 2.4, 0, Math.PI * 2);
+          ctx.arc(sp.x, sp.y, 2.6, 0, Math.PI * 2);
           ctx.fillStyle = pal.cityDot;
           ctx.fill();
+          if (this.zoom >= 1.45) {
+            ctx.font = '600 11px system-ui, -apple-system, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.lineWidth = 3.0;
+            ctx.strokeStyle = pal.labelHalo;
+            ctx.strokeText(city.name, sp.x, sp.y - 6);
+            ctx.fillStyle = pal.labelText;
+            ctx.fillText(city.name, sp.x, sp.y - 6);
+          }
         }
         continue;
       }
@@ -1529,10 +1539,10 @@ export class TurkeyMapRenderer {
         (city.economyWeight >= 3 && this.zoom >= 1.0) ||
         this.zoom >= 1.4;
       if (showLabel) {
-        ctx.font = `${isMajor || branch ? '600 11.5px' : '500 10.5px'} system-ui, -apple-system, sans-serif`;
+        ctx.font = `${isMajor || branch ? '700 14px' : '600 12.5px'} system-ui, -apple-system, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
-        ctx.lineWidth = 3.2;
+        ctx.lineWidth = 3.6;
         ctx.strokeStyle = pal.labelHalo;
         ctx.strokeText(city.name, sp.x, sp.y - labelOffsetY);
         ctx.fillStyle = pal.labelText;

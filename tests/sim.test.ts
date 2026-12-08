@@ -26,7 +26,7 @@ import {
 import { computeLiveAlerts, computeMarketShare } from '../src/sim/analytics';
 import { evaluateAchievements } from '../src/sim/achievements';
 import { createInitialState, runBranchManagers, stepSimulation } from '../src/sim/engine';
-import { generateSpotJob } from '../src/sim/market';
+import { computeOpportunityMultiplier, generateSpotJob, refreshMarket } from '../src/sim/market';
 import { findRoute } from '../src/sim/routing';
 
 describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () => {
@@ -415,5 +415,32 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     stepSimulation(state, 16);
     expect(state.stats.completedJobs).toBe(1);
     expect(state.stats.totalSalaryCost).toBeGreaterThanOrEqual(2000);
+  });
+
+  it('TÜİK 2024 GSYH ve şoför/şirket itibarı iş ilanlarını ölçekler', () => {
+    const nonJunction = CITIES.filter((c) => !c.isJunction);
+    expect(nonJunction.every((c) => (c.gdpPerCapitaTL ?? 0) > 100000)).toBe(true);
+
+    const state = createInitialState(77, 'career');
+    const baseMul = computeOpportunityMultiplier(state);
+    expect(baseMul).toBe(1);
+
+    state.drivers['player'].level = 4;
+    state.drivers['player'].completedJobs = 15;
+    state.reputation = 25;
+    const expMul = computeOpportunityMultiplier(state);
+    expect(expMul).toBeGreaterThan(baseMul);
+
+    state.money = 2000000;
+    foundCompany(state, 'Anadolu Test A.Ş.', 'ankara');
+    state.reputation = 75;
+    const compMul = computeOpportunityMultiplier(state);
+    expect(compMul).toBeGreaterThan(expMul);
+
+    state.marketJobs = {};
+    refreshMarket(state);
+    const istCount = Object.values(state.marketJobs).filter((j) => j.originCityId === 'istanbul').length;
+    const urfaCount = Object.values(state.marketJobs).filter((j) => j.originCityId === 'sanliurfa').length;
+    expect(istCount).toBeGreaterThan(urfaCount);
   });
 });
