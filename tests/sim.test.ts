@@ -368,12 +368,12 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     expect(state.reputation).toBeLessThan(20);
   });
 
-  it('test modu 5.000.000 ₺ ile, normal kariyer 150.000 ₺ ile başlar (v1.2.0)', () => {
+  it('test modu 100.000.000 ₺ ile, normal kariyer 150.000 ₺ ile başlar (v1.2.0)', () => {
     const career = createInitialState(120, 'career');
     const testMode = createInitialState(120, 'test');
     expect(career.money).toBe(150000);
     expect(career.gameMode).toBe('career');
-    expect(testMode.money).toBe(5000000);
+    expect(testMode.money).toBe(100000000);
     expect(testMode.gameMode).toBe('test');
   });
 

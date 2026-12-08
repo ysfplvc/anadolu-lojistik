@@ -109,7 +109,7 @@ export const CONTRACT_CLIENTS: readonly string[] = [
 
 export const ECONOMY = {
   startingMoney: 150000,
-  testModeStartingMoney: 5000000,
+  testModeStartingMoney: 100000000,
   testModeStartingReputation: 25,
   startingCityId: 'amasya',
   startingCreditScore: 65,

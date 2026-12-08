@@ -903,7 +903,7 @@ export function mountModernApp(root: HTMLElement): void {
     if (state.onboardingDismissed) return '';
     const steps = [
       { done: state.stats.completedJobs >= 1, text: '1. İlk serbest seferini tamamla (İşler).' },
-      { done: Boolean(state.companyName), text: '2. Filo sekmesinden şirketini kur.' },
+      { done: Boolean(state.companyName), text: '2. Şirket sekmesinden şirketini kur.' },
       { done: Object.keys(state.trucks).length >= 1, text: '3. İlk çekicini satın al (gerekirse Banka kredisi).' },
       { done: Object.values(state.trucks).some((tr) => Boolean(tr.driverId)), text: '4. Çekicine şoför ata ve sefere çık.' },
       { done: Object.values(state.branches).some((b) => Boolean(b.managerId)), text: '5. Garajını Sv.2 yapıp Şube Müdürü ata.' },
@@ -947,7 +947,7 @@ export function mountModernApp(root: HTMLElement): void {
 
     if (jobsSubTab === 'tenders') {
       if (!state.companyName) {
-        return `${subNav}<div class="card"><p class="muted">Büyük ihalelere katılmak için önce <strong>Filo</strong> bölümünden şirketini kurmalısın.</p></div>`;
+        return `${subNav}<div class="card"><p class="muted">Büyük ihalelere katılmak için önce <strong>Şirket</strong> bölümünden şirketini kurmalısın.</p></div>`;
       }
 
       const activeTendersHtml =
@@ -1016,7 +1016,7 @@ export function mountModernApp(root: HTMLElement): void {
 
     if (jobsSubTab === 'contracts') {
       if (!state.companyName) {
-        return `${subNav}<div class="card"><p class="muted">Düzenli kontratlar için önce <strong>Filo</strong> bölümünden şirketini kurmalısın.</p></div>`;
+        return `${subNav}<div class="card"><p class="muted">Düzenli kontratlar için önce <strong>Şirket</strong> bölümünden şirketini kurmalısın.</p></div>`;
       }
 
       const activeList =
@@ -1277,15 +1277,12 @@ export function mountModernApp(root: HTMLElement): void {
       return `${subNav}${cards}`;
     }
 
-    const player = state.drivers['player'];
     if (!state.companyName) {
-      const hqName = CITY_MAP[player.cityId]?.name ?? player.cityId;
       return `
         ${subNav}
         <div class="card">
-          <strong class="card-title">${t('foundCompanyTitle')}</strong>
-          <p class="muted">Şirketini bulunduğun <strong>${hqName}</strong> şehrinde Ana Merkez olarak kurup çekici, dorse ve şoför yönetimine başlayabilirsin.</p>
-          <button class="btn primary" data-found-company="${player.cityId}">${t('foundCompanyBtn')}: ${hqName}</button>
+          <p class="muted">Çekici, dorse ve şoför yönetimi için önce <strong>Şirket</strong> sekmesinden şirketini kurmalısın.</p>
+          <button class="btn primary" data-jump-section="branches">🏢 Şirket Sekmesine Git</button>
         </div>
       `;
     }
@@ -1461,7 +1458,16 @@ export function mountModernApp(root: HTMLElement): void {
 
     if (companySubTab === 'branches') {
       if (!state.companyName) {
-        return `${subNav}<div class="card"><p class="muted">Şube yönetimi için önce <strong>Filo</strong> bölümünden şirketini kurmalısın.</p></div>`;
+        const player = state.drivers['player'];
+        const hqName = CITY_MAP[player.cityId]?.name ?? player.cityId;
+        return `
+          ${subNav}
+          <div class="card">
+            <strong class="card-title">${t('foundCompanyTitle')}</strong>
+            <p class="muted">Şirketini bulunduğun <strong>${hqName}</strong> şehrinde Ana Merkez olarak kurup şube, çekici, dorse ve şoför yönetimine başlayabilirsin.</p>
+            <button class="btn primary" data-found-company="${player.cityId}">${t('foundCompanyBtn')}: ${hqName}</button>
+          </div>
+        `;
       }
       const selCityName = CITY_MAP[selectedCityId]?.name ?? selectedCityId;
       const alreadyBranch = Boolean(state.branches[selectedCityId]);
@@ -1707,7 +1713,7 @@ export function mountModernApp(root: HTMLElement): void {
           </div>
           <div class="subtabs">
             <button class="btn" data-new-game="career">🆕 Kariyer (150K)</button>
-            <button class="btn primary" data-new-game="test">🧪 Test (5M)</button>
+            <button class="btn primary" data-new-game="test">🧪 Test (100M)</button>
           </div>
         </div>
       `;
@@ -2439,7 +2445,7 @@ export function mountModernApp(root: HTMLElement): void {
       mapRenderer.setSelectedCity(selectedCityId);
       renderHud();
       renderSheet();
-      showToast(mode === 'test' ? '🧪 Test Modu başlatıldı (5M ₺).' : 'Yeni Kariyer başlatıldı.');
+      showToast(mode === 'test' ? '🧪 Test Modu başlatıldı (100M ₺).' : 'Yeni Kariyer başlatıldı.');
     }
   });
 

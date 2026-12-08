@@ -1388,7 +1388,7 @@ export function mountApp(root: HTMLElement): void {
         <button class="btn" data-export-json="1">${t('exportBtn')}</button>
         <button class="btn" data-import-json="1">${t('importBtn')}</button>
         <button class="btn primary" data-new-game="career">Yeni Kariyer (150K ₺)</button>
-        <button class="btn" data-new-game="test">🧪 Test Modu (5M ₺)</button>
+        <button class="btn" data-new-game="test">🧪 Test Modu (100M ₺)</button>
       </div>
       <strong style="font-size: 13px; margin-top: 4px;">${t('saveSlotsManual')}</strong>
       ${manualRows}
@@ -1956,7 +1956,7 @@ export function mountApp(root: HTMLElement): void {
       mapRenderer.setSelectedCity(selectedCityId);
       renderHeader();
       renderPanel();
-      showToast(mode === 'test' ? '🧪 Hızlı Test Modu başlatıldı (5.000.000 ₺).' : 'Yeni Kariyer başlatıldı (150.000 ₺).');
+      showToast(mode === 'test' ? '🧪 Hızlı Test Modu başlatıldı (100.000.000 ₺).' : 'Yeni Kariyer başlatıldı (150.000 ₺).');
     }
   });
 
