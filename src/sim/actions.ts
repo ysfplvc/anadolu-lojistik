@@ -23,6 +23,7 @@ import type {
   GarageLevel,
   LoanPackageId,
   ManagerMode,
+  RoutePreference,
   TrailerType,
 } from './types';
 
@@ -75,7 +76,11 @@ export function updateCareerStage(state: GameState): void {
   }
 }
 
-export function startFreelanceJob(state: GameState, jobId: string): ActionResult {
+export function startFreelanceJob(
+  state: GameState,
+  jobId: string,
+  routePreference: RoutePreference = 'fastest'
+): ActionResult {
   const player = state.drivers['player'];
   if (!player) return { ok: false, error: 'player_not_found' };
   if (player.activeTripId) return { ok: false, error: 'driver_busy' };
@@ -85,7 +90,10 @@ export function startFreelanceJob(state: GameState, jobId: string): ActionResult
   if (!job) return { ok: false, error: 'job_not_found' };
   if (job.originCityId !== player.cityId) return { ok: false, error: 'not_in_origin_city' };
 
-  const route = findRoute(job.originCityId, job.destCityId, getClosedRoadIds(state));
+  const route = findRoute(job.originCityId, job.destCityId, getClosedRoadIds(state), {
+    preference: routePreference,
+    roadEvents: state.roadEvents,
+  });
   if (!route) return { ok: false, error: 'route_not_found' };
 
   const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
@@ -110,7 +118,7 @@ export function startFreelanceJob(state: GameState, jobId: string): ActionResult
     maintenanceCostPerKm: 0,
     tollCostPerKm: 0,
     driverBonus: 0,
-    loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType],
+    loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType] + (job.isBorderCargo ? ECONOMY.borderCustomsExtraHours : 0),
     cargoName: job.cargoName,
   };
 
@@ -326,7 +334,12 @@ export function unassignDriver(state: GameState, truckId: string): ActionResult 
   return { ok: true };
 }
 
-export function dispatchCargoJob(state: GameState, truckId: string, jobId: string): ActionResult {
+export function dispatchCargoJob(
+  state: GameState,
+  truckId: string,
+  jobId: string,
+  routePreference: RoutePreference = 'fastest'
+): ActionResult {
   const truck = state.trucks[truckId];
   const job = state.marketJobs[jobId];
   if (!truck || !job) return { ok: false, error: 'entity_not_found' };
@@ -357,15 +370,20 @@ export function dispatchCargoJob(state: GameState, truckId: string, jobId: strin
     return { ok: false, error: `missing_cert_${reqCert}` };
   }
 
-  const route = findRoute(job.originCityId, job.destCityId, getClosedRoadIds(state));
-  if (!route) return { ok: false, error: 'route_not_found' };
-
   const model = TRUCK_MODEL_MAP[truck.modelId];
   const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
   const discount = 1 - getBranchDiscountRate(state, truck.homeBranchCityId);
   const ecoMul = driver.certifications.includes('eco') ? 1 - ECONOMY.ecoFuelSavingsRate : 1;
   const fuelCostPerKm = (model.fuelPer100Km / 100) * state.fuelPricePerLiter * discount * ecoMul;
   const maintenanceCostPerKm = ECONOMY.maintenanceCostPerKm * discount;
+
+  const route = findRoute(job.originCityId, job.destCityId, getClosedRoadIds(state), {
+    preference: routePreference,
+    fuelCostPerKm,
+    truckMaxSpeedKmh: 84 * model.speedBonus,
+    roadEvents: state.roadEvents,
+  });
+  if (!route) return { ok: false, error: 'route_not_found' };
 
   const tripId = nextId(state, 'trip');
   const trip: ActiveTrip = {
@@ -388,7 +406,7 @@ export function dispatchCargoJob(state: GameState, truckId: string, jobId: strin
     maintenanceCostPerKm,
     tollCostPerKm: (route.highwayDistanceKm * ECONOMY.highwayTollPerKm) / Math.max(1, route.totalDistanceKm),
     driverBonus: driver.isPlayer ? 0 : calculateDriverTripBonus(route.totalDistanceKm),
-    loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType],
+    loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType] + (job.isBorderCargo ? ECONOMY.borderCustomsExtraHours : 0),
     cargoName: job.cargoName,
   };
 
@@ -404,7 +422,12 @@ export function dispatchCargoJob(state: GameState, truckId: string, jobId: strin
  * M5.5: Dorsesiz (Müşteri Dorseli) çekici işi başlatma.
  * Çekiciye dorse bağlı olmamalı; şoför ve çekici aynı şehirde olmalı ve belge şartı sağlanmalıdır.
  */
-export function dispatchTractorOnlyJob(state: GameState, truckId: string, jobId: string): ActionResult {
+export function dispatchTractorOnlyJob(
+  state: GameState,
+  truckId: string,
+  jobId: string,
+  routePreference: RoutePreference = 'fastest'
+): ActionResult {
   const truck = state.trucks[truckId];
   const job = state.marketJobs[jobId];
   if (!truck || !job) return { ok: false, error: 'entity_not_found' };
@@ -425,15 +448,20 @@ export function dispatchTractorOnlyJob(state: GameState, truckId: string, jobId:
     return { ok: false, error: `missing_cert_${reqCert}` };
   }
 
-  const route = findRoute(job.originCityId, job.destCityId, getClosedRoadIds(state));
-  if (!route) return { ok: false, error: 'route_not_found' };
-
   const model = TRUCK_MODEL_MAP[truck.modelId];
   const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
   const discount = 1 - getBranchDiscountRate(state, truck.homeBranchCityId);
   const ecoMul = driver.certifications.includes('eco') ? 1 - ECONOMY.ecoFuelSavingsRate : 1;
   const fuelCostPerKm = (model.fuelPer100Km / 100) * state.fuelPricePerLiter * discount * ecoMul;
   const maintenanceCostPerKm = ECONOMY.maintenanceCostPerKm * discount;
+
+  const route = findRoute(job.originCityId, job.destCityId, getClosedRoadIds(state), {
+    preference: routePreference,
+    fuelCostPerKm,
+    truckMaxSpeedKmh: 84 * model.speedBonus,
+    roadEvents: state.roadEvents,
+  });
+  if (!route) return { ok: false, error: 'route_not_found' };
 
   const tripId = nextId(state, 'trip');
   const trip: ActiveTrip = {
@@ -456,7 +484,7 @@ export function dispatchTractorOnlyJob(state: GameState, truckId: string, jobId:
     maintenanceCostPerKm,
     tollCostPerKm: (route.highwayDistanceKm * ECONOMY.highwayTollPerKm) / Math.max(1, route.totalDistanceKm),
     driverBonus: driver.isPlayer ? 0 : calculateDriverTripBonus(route.totalDistanceKm),
-    loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType],
+    loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType] + (job.isBorderCargo ? ECONOMY.borderCustomsExtraHours : 0),
     cargoName: job.cargoName,
   };
 
@@ -512,7 +540,8 @@ export function acceptContract(state: GameState, offerId: string): ActionResult 
 export function dispatchContractTrip(
   state: GameState,
   truckId: string,
-  contractId: string
+  contractId: string,
+  routePreference: RoutePreference = 'fastest'
 ): ActionResult {
   const truck = state.trucks[truckId];
   const contract = state.activeContracts[contractId];
@@ -546,15 +575,20 @@ export function dispatchContractTrip(
     return { ok: false, error: `missing_cert_${reqCert}` };
   }
 
-  const route = findRoute(contract.originCityId, contract.destCityId, getClosedRoadIds(state));
-  if (!route) return { ok: false, error: 'route_not_found' };
-
   const model = TRUCK_MODEL_MAP[truck.modelId];
   const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
   const discount = 1 - getBranchDiscountRate(state, truck.homeBranchCityId);
   const ecoMul = driver.certifications.includes('eco') ? 1 - ECONOMY.ecoFuelSavingsRate : 1;
   const fuelCostPerKm = (model.fuelPer100Km / 100) * state.fuelPricePerLiter * discount * ecoMul;
   const maintenanceCostPerKm = ECONOMY.maintenanceCostPerKm * discount;
+
+  const route = findRoute(contract.originCityId, contract.destCityId, getClosedRoadIds(state), {
+    preference: routePreference,
+    fuelCostPerKm,
+    truckMaxSpeedKmh: 84 * model.speedBonus,
+    roadEvents: state.roadEvents,
+  });
+  if (!route) return { ok: false, error: 'route_not_found' };
 
   const tripId = nextId(state, 'trip');
   const trip: ActiveTrip = {
@@ -588,7 +622,12 @@ export function dispatchContractTrip(
   return { ok: true, createdId: tripId };
 }
 
-export function dispatchDeadhead(state: GameState, truckId: string, destCityId: string): ActionResult {
+export function dispatchDeadhead(
+  state: GameState,
+  truckId: string,
+  destCityId: string,
+  routePreference: RoutePreference = 'fastest'
+): ActionResult {
   const truck = state.trucks[truckId];
   if (!truck) return { ok: false, error: 'truck_not_found' };
   if (!CITY_MAP[destCityId]) return { ok: false, error: 'invalid_city' };
@@ -599,15 +638,20 @@ export function dispatchDeadhead(state: GameState, truckId: string, destCityId: 
   const driver = state.drivers[truck.driverId];
   if (!driver || driver.cityId !== truck.cityId) return { ok: false, error: 'driver_not_with_truck' };
 
-  const route = findRoute(truck.cityId, destCityId, getClosedRoadIds(state));
-  if (!route) return { ok: false, error: 'route_not_found' };
-
   const model = TRUCK_MODEL_MAP[truck.modelId];
   const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
   const discount = 1 - getBranchDiscountRate(state, truck.homeBranchCityId);
   const ecoMul = driver.certifications.includes('eco') ? 1 - ECONOMY.ecoFuelSavingsRate : 1;
   const fuelCostPerKm =
     (model.fuelPer100Km / 100) * state.fuelPricePerLiter * ECONOMY.deadheadFuelFactor * discount * ecoMul;
+
+  const route = findRoute(truck.cityId, destCityId, getClosedRoadIds(state), {
+    preference: routePreference,
+    fuelCostPerKm,
+    truckMaxSpeedKmh: 84 * model.speedBonus,
+    roadEvents: state.roadEvents,
+  });
+  if (!route) return { ok: false, error: 'route_not_found' };
 
   const tripId = nextId(state, 'trip');
   const trip: ActiveTrip = {
@@ -806,6 +850,17 @@ export function setBranchManagerMode(
   return { ok: true };
 }
 
+export function setBranchRoutePreference(
+  state: GameState,
+  cityId: string,
+  preference: RoutePreference
+): ActionResult {
+  const branch = state.branches[cityId];
+  if (!branch || !branch.managerId) return { ok: false, error: 'no_manager' };
+  branch.routePreference = preference;
+  return { ok: true };
+}
+
 export function fireBranchManager(state: GameState, cityId: string): ActionResult {
   const branch = state.branches[cityId];
   if (!branch || !branch.managerId) return { ok: false, error: 'no_manager' };
@@ -878,7 +933,8 @@ export function enterTender(state: GameState, templateId: string): ActionResult 
 export function dispatchTenderTrip(
   state: GameState,
   truckId: string,
-  tenderId: string
+  tenderId: string,
+  routePreference: RoutePreference = 'fastest'
 ): ActionResult {
   const truck = state.trucks[truckId];
   const tender = state.activeTenders[tenderId];
@@ -912,9 +968,6 @@ export function dispatchTenderTrip(
     return { ok: false, error: `missing_cert_${reqCert}` };
   }
 
-  const route = findRoute(tender.originCityId, tender.destCityId, getClosedRoadIds(state));
-  if (!route) return { ok: false, error: 'route_not_found' };
-
   const model = TRUCK_MODEL_MAP[truck.modelId];
   const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
   const discount = 1 - getBranchDiscountRate(state, truck.homeBranchCityId);
@@ -922,6 +975,14 @@ export function dispatchTenderTrip(
   const fuelCostPerKm = (model.fuelPer100Km / 100) * state.fuelPricePerLiter * discount * ecoMul;
   const maintenanceCostPerKm = ECONOMY.maintenanceCostPerKm * discount;
   const hubMul = getHubBonusMultiplier(state, tender.originCityId, tender.destCityId);
+
+  const route = findRoute(tender.originCityId, tender.destCityId, getClosedRoadIds(state), {
+    preference: routePreference,
+    fuelCostPerKm,
+    truckMaxSpeedKmh: 84 * model.speedBonus,
+    roadEvents: state.roadEvents,
+  });
+  if (!route) return { ok: false, error: 'route_not_found' };
 
   const tripId = nextId(state, 'trip');
   const trip: ActiveTrip = {

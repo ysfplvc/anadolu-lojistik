@@ -58,6 +58,7 @@ export function parseCustomMapJson(raw: string): CustomMapData | null {
         region: (c.region as RegionId) ?? 'ic_anadolu',
         lat: Number(c.lat),
         lon: Number(c.lon),
+        elevationM: typeof c.elevationM === 'number' ? Math.round(c.elevationM) : undefined,
         economyWeight: Math.max(1, Math.min(5, Number(c.economyWeight) || 2)),
         specialties: Array.isArray(c.specialties) && c.specialties.length > 0 ? [...c.specialties] : ['curtainsider'],
         isPort: Boolean(c.isPort),
@@ -77,6 +78,7 @@ export function parseCustomMapJson(raw: string): CustomMapData | null {
           ? r.roadClass
           : 'divided') as RoadClass,
         speedLimitKmh: Number(r.speedLimitKmh) || 76,
+        isPass: Boolean(r.isPass || r.passName),
         passName: r.passName || undefined,
       }));
 

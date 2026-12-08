@@ -1,10 +1,12 @@
+import { CITY_MAP } from '../data/cities';
 import { INITIAL_RIVALS } from '../data/competition';
-import { ECONOMY, GARAGE_LEVELS, TRAILER_REQUIRED_CERT } from '../data/economy';
+import { ECONOMY, GARAGE_LEVELS, SEASON_MULTIPLIERS, TRAILER_REQUIRED_CERT } from '../data/economy';
+import { TRUCK_MODEL_MAP } from '../data/fleet';
 import { findRoadBetween, ROADS } from '../data/roads';
 import { dispatchCargoJob, dispatchContractTrip, dispatchDeadhead, dispatchTenderTrip, dispatchTractorOnlyJob } from './actions';
 import { evaluateAchievements } from './achievements';
 import { computeLiveAlerts, pushNotification } from './analytics';
-import { findRoute } from './routing';
+import { computeSegmentPhysics, findRoute } from './routing';
 import { refreshMarket } from './market';
 import { nextRandom, pickOne } from './rng';
 import type { ActiveTrip, GameMode, GameState, Season } from './types';
@@ -153,7 +155,7 @@ function updateRoadEvents(state: GameState): void {
   }
 
   // Kışın yüksek, sonbahar/ilkbahar geçişinde düşük olasılıkla yeni geçit uyarısı üret
-  const passRoads = ROADS.filter((r) => Boolean(r.passName));
+  const passRoads = ROADS.filter((r) => Boolean(r.isPass || r.passName));
   const chance =
     state.calendar.season === 'winter'
       ? 0.28
@@ -161,16 +163,17 @@ function updateRoadEvents(state: GameState): void {
         ? 0.06
         : 0.02;
 
-  if (Object.keys(state.roadEvents).length < 2 && nextRandom(state) < chance) {
+  if (passRoads.length > 0 && Object.keys(state.roadEvents).length < 2 && nextRandom(state) < chance) {
     const road = pickOne(state, passRoads);
+    const passLabel = road.passName ?? `${CITY_MAP[road.from]?.name ?? road.from}–${CITY_MAP[road.to]?.name ?? road.to} Geçidi`;
     const alreadyActive = Object.values(state.roadEvents).some((e) => e.roadId === road.id);
-    if (!alreadyActive && road.passName) {
+    if (!alreadyActive) {
       state.nextEntitySeq += 1;
       const id = `rev_${state.nextEntitySeq}`;
       state.roadEvents[id] = {
         id,
         roadId: road.id,
-        passName: road.passName,
+        passName: passLabel,
         status: 'warning',
         speedFactor: 1.0,
         startsAtHour: now + 24,
@@ -179,29 +182,50 @@ function updateRoadEvents(state: GameState): void {
       pushNotification(
         state,
         'info',
-        `Hava Uyarısı: ${road.passName}`,
-        `Meteoroloji 24 saat içinde ${road.passName} geçidinde yoğun kar bekliyor.`
+        `Hava Uyarısı: ${passLabel}`,
+        `Meteoroloji 24 saat içinde ${passLabel} geçidinde yoğun kar bekliyor.`
       );
     }
   }
 }
 
-function getCurrentRoadSpeedFactor(state: GameState, trip: ActiveTrip): number {
+export function getTripSegmentState(
+  state: GameState,
+  trip: ActiveTrip
+): { speedKmh: number; fuelMultiplier: number; tollPerKm: number } {
+  const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
+  if (trip.kind === 'driver_transfer') {
+    return { speedKmh: ECONOMY.driverTransferSpeedKmh, fuelMultiplier: 1, tollPerKm: 0 };
+  }
+  const truck = trip.truckId ? state.trucks[trip.truckId] : null;
+  const truckMaxSpeed = truck ? 84 * (TRUCK_MODEL_MAP[truck.modelId]?.speedBonus ?? 1) : 82;
+
   const path = trip.pathCityIds;
   let rem = trip.traveledKm;
   for (let i = 0; i < path.length - 1; i++) {
-    const road = findRoadBetween(path[i], path[i + 1]);
+    const fromId = path[i];
+    const toId = path[i + 1];
+    const road = findRoadBetween(fromId, toId);
     const segKm = road?.distanceKm ?? 150;
     if (rem <= segKm || i === path.length - 2) {
-      if (!road) return 1.0;
+      if (!road) {
+        return { speedKmh: Math.round(70 * seasonSpeed), fuelMultiplier: 1, tollPerKm: 0 };
+      }
+      const phys = computeSegmentPhysics(road, fromId, toId, truckMaxSpeed);
       const ev = Object.values(state.roadEvents).find((e) => e.roadId === road.id);
-      if (!ev || ev.status === 'warning') return 1.0;
-      // Geçit sonradan kapandıysa tır kar küreme eskortuyla çok yavaş ilerler (%18)
-      return ev.status === 'closed' ? 0.18 : ev.speedFactor;
+      let eventFactor = 1.0;
+      if (ev && ev.status !== 'warning') {
+        eventFactor = ev.status === 'closed' ? 0.18 : ev.speedFactor;
+      }
+      return {
+        speedKmh: Math.max(12, phys.speedKmh * seasonSpeed * eventFactor),
+        fuelMultiplier: phys.fuelMultiplier,
+        tollPerKm: phys.tollPerKm,
+      };
     }
     rem -= segKm;
   }
-  return 1.0;
+  return { speedKmh: Math.round(trip.avgSpeedKmh), fuelMultiplier: 1, tollPerKm: trip.tollCostPerKm };
 }
 
 function checkContracts(state: GameState): void {
@@ -316,7 +340,7 @@ export function runBranchManagers(state: GameState): void {
           ) {
             const reqCert = TRAILER_REQUIRED_CERT[tnd.trailerType];
             if (!reqCert || driver.certifications.includes(reqCert)) {
-              if (dispatchTenderTrip(state, truck.id, tnd.id).ok) {
+              if (dispatchTenderTrip(state, truck.id, tnd.id, branch.routePreference ?? 'fastest').ok) {
                 dispatched = true;
                 break;
               }
@@ -334,7 +358,7 @@ export function runBranchManagers(state: GameState): void {
           ) {
             const reqCert = TRAILER_REQUIRED_CERT[cnt.trailerType];
             if (!reqCert || driver.certifications.includes(reqCert)) {
-              if (dispatchContractTrip(state, truck.id, cnt.id).ok) {
+              if (dispatchContractTrip(state, truck.id, cnt.id, branch.routePreference ?? 'fastest').ok) {
                 dispatched = true;
                 break;
               }
@@ -389,11 +413,11 @@ export function runBranchManagers(state: GameState): void {
             const reqCert = TRAILER_REQUIRED_CERT[j.trailerType];
             return !reqCert || driver.certifications.includes(reqCert);
           });
-          if (backhaul && dispatchCargoJob(state, truck.id, backhaul.id).ok) {
+          if (backhaul && dispatchCargoJob(state, truck.id, backhaul.id, branch.routePreference ?? 'fastest').ok) {
             continue;
           }
           // Yoksa vakit kaybetmeden ihale/kontrat çıkış şehrine boş nakil yap
-          if (dispatchDeadhead(state, truck.id, targetOriginCityId).ok) {
+          if (dispatchDeadhead(state, truck.id, targetOriginCityId, branch.routePreference ?? 'fastest').ok) {
             continue;
           }
         }
@@ -411,8 +435,8 @@ export function runBranchManagers(state: GameState): void {
 
       if (jobsHere.length > 0) {
         const res = trailer
-          ? dispatchCargoJob(state, truck.id, jobsHere[0].id)
-          : dispatchTractorOnlyJob(state, truck.id, jobsHere[0].id);
+          ? dispatchCargoJob(state, truck.id, jobsHere[0].id, branch.routePreference ?? 'fastest')
+          : dispatchTractorOnlyJob(state, truck.id, jobsHere[0].id, branch.routePreference ?? 'fastest');
         if (res.ok) continue;
       }
 
@@ -435,7 +459,7 @@ export function runBranchManagers(state: GameState): void {
       }
 
       if (nearestCityId) {
-        dispatchDeadhead(state, truck.id, nearestCityId);
+        dispatchDeadhead(state, truck.id, nearestCityId, branch.routePreference ?? 'fastest');
       }
     }
   }
@@ -589,9 +613,9 @@ function advanceTrips(state: GameState, deltaHours: number): void {
 
     if (activeDriveHours <= 0) continue;
 
-    const roadFactor = getCurrentRoadSpeedFactor(state, trip);
+    const seg = getTripSegmentState(state, trip);
     const stepKm = Math.min(
-      trip.avgSpeedKmh * roadFactor * activeDriveHours,
+      seg.speedKmh * activeDriveHours,
       trip.totalDistanceKm - trip.traveledKm
     );
     trip.traveledKm += stepKm;
@@ -600,9 +624,9 @@ function advanceTrips(state: GameState, deltaHours: number): void {
       const truck = state.trucks[trip.truckId];
       if (truck) {
         truck.km += stepKm;
-        const fuelCost = stepKm * trip.fuelCostPerKm;
+        const fuelCost = stepKm * trip.fuelCostPerKm * seg.fuelMultiplier;
         const maintCost = stepKm * trip.maintenanceCostPerKm;
-        const tollCost = stepKm * trip.tollCostPerKm;
+        const tollCost = stepKm * seg.tollPerKm;
         state.money -= fuelCost + maintCost + tollCost;
         state.stats.totalFuelCost += fuelCost;
         state.stats.totalUpkeepCost += maintCost;

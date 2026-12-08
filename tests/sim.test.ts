@@ -38,13 +38,23 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
   });
 
   it('kapalı kış geçidi olduğunda Dijkstra alternatif rotadan dolaşır (M5)', () => {
-    const normal = findRoute('duzce', 'bolu');
-    const detour = findRoute('duzce', 'bolu', new Set(['duz-bol-d']));
+    const normal = findRoute('duzce', 'bolu', undefined, { preference: 'economic' });
+    const detour = findRoute('duzce', 'bolu', new Set(['duz-bol-d']), { preference: 'economic' });
     expect(normal).not.toBeNull();
     expect(detour).not.toBeNull();
     expect(normal!.pathCityIds).toEqual(['duzce', 'bolu']);
     expect(detour!.pathCityIds.length).toBeGreaterThan(2);
     expect(detour!.totalDistanceKm).toBeGreaterThan(normal!.totalDistanceKm);
+  });
+
+  it('otoyol (fastest) vs ekonomik rota tercihi ve geçit/rakım fiziği çalışır', () => {
+    const fast = findRoute('duzce', 'bolu', undefined, { preference: 'fastest' });
+    const econ = findRoute('duzce', 'bolu', undefined, { preference: 'economic' });
+    expect(fast).not.toBeNull();
+    expect(econ).not.toBeNull();
+    expect(fast!.estimatedTollCost).toBeGreaterThan(0);
+    expect(econ!.estimatedTollCost).toBe(0);
+    expect(fast!.estimatedHours).toBeLessThan(econ!.estimatedHours);
   });
 
   it('ADR belgesi olmayan şoför tanker yükünü taşıyamaz, eğitim alınca taşıyabilir (M5)', () => {

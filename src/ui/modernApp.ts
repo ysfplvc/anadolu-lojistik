@@ -51,6 +51,7 @@ import {
   payOverdueLoanInstallment,
   repayLoanEarly,
   setBranchManagerMode,
+  setBranchRoutePreference,
   startFreelanceJob,
   takeLoan,
   trainDriver,
@@ -59,7 +60,7 @@ import {
   upgradeBranchGarage,
 } from '../sim/actions';
 import { computeForecast, computeLiveAlerts, computeMarketShare } from '../sim/analytics';
-import { createInitialState, runBranchManagers, stepSimulation } from '../sim/engine';
+import { createInitialState, getTripSegmentState, runBranchManagers, stepSimulation } from '../sim/engine';
 import { findRoute } from '../sim/routing';
 import type {
   ActiveTrip,
@@ -68,6 +69,7 @@ import type {
   GarageLevel,
   LoanPackageId,
   ManagerMode,
+  RoutePreference,
   SpeedMultiplier,
   TrailerType,
 } from '../sim/types';
@@ -209,7 +211,18 @@ export function mountModernApp(root: HTMLElement): void {
   const editorDock = document.getElementById('editor-dock')!;
   const confirmOverlay = document.getElementById('confirm-overlay')!;
   const modernShell = root.querySelector('.modern-shell')!;
-  let pendingConfirmAction: (() => void) | null = null;
+  let pendingConfirmAction: ((pref: RoutePreference) => void) | null = null;
+  let pendingConfirmOpts: {
+    title: string;
+    route: string;
+    details: string;
+    rewardText: string;
+    originCityId: string;
+    destCityId: string;
+    truckMaxSpeedKmh?: number;
+    fuelCostPerKm?: number;
+  } | null = null;
+  let selectedDispatchPref: RoutePreference = 'fastest';
   let editorOpen = false;
   let editorMode: EditorMode = 'edit_road';
   let editorRoadSub: RoadAddDelSub = 'add';
@@ -239,18 +252,26 @@ export function mountModernApp(root: HTMLElement): void {
 
   function closeConfirmModal(): void {
     pendingConfirmAction = null;
+    pendingConfirmOpts = null;
     confirmOverlay.classList.remove('open');
     confirmOverlay.setAttribute('aria-hidden', 'true');
   }
 
-  function askDispatchConfirm(opts: {
-    title: string;
-    route: string;
-    details: string;
-    rewardText: string;
-    onConfirm: () => void;
-  }): void {
-    pendingConfirmAction = opts.onConfirm;
+  function renderConfirmModal(): void {
+    if (!pendingConfirmOpts) return;
+    const opts = pendingConfirmOpts;
+    const previewRoute = findRoute(opts.originCityId, opts.destCityId, undefined, {
+      preference: selectedDispatchPref,
+      truckMaxSpeedKmh: opts.truckMaxSpeedKmh,
+      fuelCostPerKm: opts.fuelCostPerKm,
+      roadEvents: state.roadEvents,
+    });
+    const routeStatsHtml = previewRoute
+      ? `<div class="muted" style="margin-top:4px;">
+          📏 ${previewRoute.totalDistanceKm} km • 🕒 ~${Math.max(1, Math.ceil(previewRoute.estimatedHours))} oyun saati • 💳 HGS: ${previewRoute.estimatedTollCost > 0 ? `${previewRoute.estimatedTollCost.toLocaleString('tr-TR')} ₺` : 'Ücretsiz'}
+        </div>`
+      : '';
+
     confirmOverlay.innerHTML = `
       <div class="confirm-modal" role="dialog" aria-modal="true">
         <div class="row">
@@ -260,7 +281,12 @@ export function mountModernApp(root: HTMLElement): void {
         <div class="card">
           <strong class="card-title">${opts.route}</strong>
           <div class="muted">${opts.details}</div>
+          ${routeStatsHtml}
           <strong style="color:var(--accent); font-size:14px;">${opts.rewardText}</strong>
+        </div>
+        <div class="filter-row">
+          <button class="filter-btn ${selectedDispatchPref === 'fastest' ? 'active' : ''}" style="flex:1;" data-confirm-pref="fastest">🟢 Otoyol Tercih Et (Hızlı)</button>
+          <button class="filter-btn ${selectedDispatchPref === 'economic' ? 'active' : ''}" style="flex:1;" data-confirm-pref="economic">🔴 Ekonomik / Ücretsiz</button>
         </div>
         <div class="confirm-actions">
           <button class="btn" data-confirm-cancel="1">İptal</button>
@@ -268,6 +294,23 @@ export function mountModernApp(root: HTMLElement): void {
         </div>
       </div>
     `;
+  }
+
+  function askDispatchConfirm(opts: {
+    title: string;
+    route: string;
+    details: string;
+    rewardText: string;
+    originCityId: string;
+    destCityId: string;
+    truckMaxSpeedKmh?: number;
+    fuelCostPerKm?: number;
+    onConfirm: (pref: RoutePreference) => void;
+  }): void {
+    pendingConfirmAction = opts.onConfirm;
+    pendingConfirmOpts = opts;
+    selectedDispatchPref = 'fastest';
+    renderConfirmModal();
     confirmOverlay.classList.add('open');
     confirmOverlay.setAttribute('aria-hidden', 'false');
   }
@@ -330,14 +373,16 @@ export function mountModernApp(root: HTMLElement): void {
       const isFollowing = followTripId === tr.id;
       const isLoading = tr.loadingHoursRemaining > 0;
       const isResting = Boolean(drv && drv.restHoursRemaining > 0 && tr.kind !== 'driver_transfer');
-      const currentSpeedKmh = isLoading || isResting ? 0 : Math.round(tr.avgSpeedKmh);
+      const hoursToBreak = Math.max(0, ECONOMY.tachographMaxDriveHours - (drv?.driveHoursSinceRest ?? 0));
+      const liveSeg = getTripSegmentState(state, tr);
+      const currentSpeedKmh = isLoading || isResting ? 0 : Math.round(liveSeg.speedKmh);
       const driverStatusText = isLoading
         ? `📦 Yükleniyor (${tr.loadingHoursRemaining.toFixed(1)}s)`
         : isResting
           ? `😴 Mola (${Math.ceil(drv!.restHoursRemaining)}s)`
           : tr.kind === 'driver_transfer'
             ? '🚌 Yolculukta'
-            : '🟢 Sürüşte';
+            : `🟢 Sürüşte (Molaya ${hoursToBreak.toFixed(1)}s)`;
       const weightTons =
         tr.kind === 'deadhead' || tr.kind === 'driver_transfer'
           ? 0
@@ -511,7 +556,8 @@ export function mountModernApp(root: HTMLElement): void {
       if (selCity) {
         subHtml = `
           <div class="editor-subrow">
-            <input id="ed-city-name" class="editor-input" style="flex:1; min-width:130px;" value="${selCity.name.replace(/"/g, '&quot;')}" placeholder="Ad" />
+            <input id="ed-city-name" class="editor-input" style="flex:1; min-width:110px;" value="${selCity.name.replace(/"/g, '&quot;')}" placeholder="Ad" />
+            <input id="ed-city-elev" class="editor-input" type="number" min="0" max="4000" style="width:74px;" value="${selCity.elevationM ?? 0}" title="Rakım (m)" placeholder="m" />
             <button class="btn primary" data-ed-save-city="1">💾 Kaydet</button>
           </div>
           <div class="editor-subrow">
@@ -588,8 +634,9 @@ export function mountModernApp(root: HTMLElement): void {
             </div>
           </div>
           <div class="editor-subrow">
-            <input id="ed-road-km" class="editor-input" type="number" min="10" max="1500" style="width:74px;" value="${selRoad.distanceKm}" title="Mesafe (km)" />
-            <input id="ed-road-pass" class="editor-input" style="flex:1; min-width:100px;" value="${(selRoad.passName ?? '').replace(/"/g, '&quot;')}" placeholder="Geçit adı (opsiyonel)" />
+            <input id="ed-road-km" class="editor-input" type="number" min="10" max="1500" style="width:70px;" value="${selRoad.distanceKm}" title="Mesafe (km)" />
+            <button class="filter-btn ${selRoad.isPass || selRoad.passName ? 'active' : ''}" data-ed-toggle-pass="1">⛰️ Geçit ${(selRoad.isPass || selRoad.passName) ? '✓' : ''}</button>
+            <input id="ed-road-pass" class="editor-input" style="flex:1; min-width:90px;" value="${(selRoad.passName ?? '').replace(/"/g, '&quot;')}" placeholder="Geçit adı" />
             <button class="btn primary" data-ed-save-road="1">💾</button>
           </div>
           <div class="editor-subrow">
@@ -661,9 +708,11 @@ export function mountModernApp(root: HTMLElement): void {
     }
     if (btn.dataset.edSaveCity) {
       const inp = document.getElementById('ed-city-name') as HTMLInputElement | null;
-      if (inp && inp.value.trim()) {
-        mapRenderer.updateSelectedCity({ name: inp.value.trim() });
-      }
+      const elevInp = document.getElementById('ed-city-elev') as HTMLInputElement | null;
+      mapRenderer.updateSelectedCity({
+        name: inp && inp.value.trim() ? inp.value.trim() : undefined,
+        elevationM: elevInp ? Number(elevInp.value) : undefined,
+      });
       return;
     }
     if (btn.dataset.edDelCity) {
@@ -699,6 +748,11 @@ export function mountModernApp(root: HTMLElement): void {
     if (btn.dataset.edSelCls) {
       mapRenderer.updateSelectedRoad({ roadClass: btn.dataset.edSelCls as RoadClass });
       renderEditorDock();
+      return;
+    }
+    if (btn.dataset.edTogglePass) {
+      const r = mapRenderer.getSelectedEditorRoad();
+      if (r) mapRenderer.updateSelectedRoad({ isPass: !(r.isPass || r.passName) });
       return;
     }
     if (btn.dataset.edSaveRoad) {
@@ -1142,7 +1196,7 @@ export function mountModernApp(root: HTMLElement): void {
                   </div>
                   <div class="row">
                     <span class="muted">${j.cargoName} • ⚖️ ${weightTons}t • ${j.distanceKm} km (~${estGameHours}s • ${ratePerKm} ₺/km)</span>
-                    <span class="badge">${trlName}${reqCert ? ` (${DRIVER_CERT_MAP[reqCert].shortLabel})` : ''}</span>
+                    <span class="badge">${j.isBorderCargo ? '🛂 Sınır • ' : ''}${trlName}${reqCert ? ` (${DRIVER_CERT_MAP[reqCert].shortLabel})` : ''}</span>
                   </div>
                   ${actionBtn}
                 </div>
@@ -1189,14 +1243,16 @@ export function mountModernApp(root: HTMLElement): void {
           const trk = tr.truckId ? state.trucks[tr.truckId] : null;
           const isLoading = tr.loadingHoursRemaining > 0;
           const isResting = Boolean(drv && drv.restHoursRemaining > 0 && tr.kind !== 'driver_transfer');
-          const currentSpeedKmh = isLoading || isResting ? 0 : Math.round(tr.avgSpeedKmh);
+          const hoursToBreak = Math.max(0, ECONOMY.tachographMaxDriveHours - (drv?.driveHoursSinceRest ?? 0));
+          const liveSeg = getTripSegmentState(state, tr);
+          const currentSpeedKmh = isLoading || isResting ? 0 : Math.round(liveSeg.speedKmh);
           const statusBadge = isLoading
             ? `📦 Yükleniyor (${tr.loadingHoursRemaining.toFixed(1)}s)`
             : isResting
               ? `😴 Mola (${Math.ceil(drv!.restHoursRemaining)}s)`
               : tr.kind === 'driver_transfer'
                 ? '🚌 Yolculukta'
-                : '🟢 Sürüşte';
+                : `🟢 Sürüşte (Molaya ${hoursToBreak.toFixed(1)}s)`;
           const weightTons =
             tr.kind === 'deadhead' || tr.kind === 'driver_transfer'
               ? 0
@@ -1433,6 +1489,11 @@ export function mountModernApp(root: HTMLElement): void {
                        <button class="filter-btn ${b.managerMode === 'autonomous' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="autonomous">Serbest Oto</button>
                        <button class="filter-btn ${b.managerMode === 'paused' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="paused">Duraklat</button>
                        <button class="btn" style="min-height:34px; padding:4px 10px;" data-run-managers-now="1">⚡ Sevk Et</button>
+                     </div>
+                     <div class="filter-row">
+                       <span class="muted" style="font-size:11px;">Rota:</span>
+                       <button class="filter-btn ${(b.routePreference ?? 'fastest') === 'fastest' ? 'active' : ''}" data-mgr-route-branch="${b.cityId}" data-mgr-route="fastest">🟢 Otoyol (Hızlı)</button>
+                       <button class="filter-btn ${b.routePreference === 'economic' ? 'active' : ''}" data-mgr-route-branch="${b.cityId}" data-mgr-route="economic">🔴 Ekonomik (Ücretsiz)</button>
                      </div>`
                   : b.garageLevel >= 2
                     ? `<button class="btn primary" data-hire-manager="${b.cityId}" ${state.money < ECONOMY.branchManagerSignOnFee ? 'disabled' : ''}>👔 Müdür Ata (${ECONOMY.branchManagerSignOnFee.toLocaleString('tr-TR')} ₺)</button>`
@@ -1890,10 +1951,17 @@ export function mountModernApp(root: HTMLElement): void {
       closeConfirmModal();
       return;
     }
+    if (btn.dataset.confirmPref) {
+      selectedDispatchPref = btn.dataset.confirmPref as RoutePreference;
+      sound.playClick();
+      renderConfirmModal();
+      return;
+    }
     if (btn.dataset.confirmOk) {
       const fn = pendingConfirmAction;
+      const pref = selectedDispatchPref;
       closeConfirmModal();
-      if (fn) fn();
+      if (fn) fn(pref);
     }
   });
 
@@ -2006,14 +2074,15 @@ export function mountModernApp(root: HTMLElement): void {
       const job = state.marketJobs[el.dataset.freelanceJob];
       if (!job) return;
       const w = estimateCargoWeightTons(job.trailerType, job.cargoName, job.distanceKm);
-      const eta = Math.max(1, Math.ceil(job.distanceKm / 78));
       askDispatchConfirm({
         title: '📦 Serbest Sefer Onayı',
         route: `${CITY_MAP[job.originCityId]?.name} → ${CITY_MAP[job.destCityId]?.name}`,
-        details: `${job.cargoName} • ⚖️ ${w} ton • ${job.distanceKm} km (~${eta} oyun saati)`,
+        details: `${job.cargoName} • ⚖️ ${w} ton`,
         rewardText: `Kazanç: ${job.freelancerReward.toLocaleString('tr-TR')} ₺`,
-        onConfirm: () => {
-          const res = startFreelanceJob(state, job.id);
+        originCityId: job.originCityId,
+        destCityId: job.destCityId,
+        onConfirm: (pref) => {
+          const res = startFreelanceJob(state, job.id, pref);
           if (res.ok) {
             sound.playDispatch();
             showToast('Serbest sefer başladı!');
@@ -2029,16 +2098,21 @@ export function mountModernApp(root: HTMLElement): void {
     if (el.dataset.dispatchTruck && el.dataset.job) {
       const truckId = el.dataset.dispatchTruck;
       const job = state.marketJobs[el.dataset.job];
-      if (!job) return;
+      const truck = state.trucks[truckId];
+      if (!job || !truck) return;
+      const model = TRUCK_MODEL_MAP[truck.modelId];
       const w = estimateCargoWeightTons(job.trailerType, job.cargoName, job.distanceKm);
-      const eta = Math.max(1, Math.ceil(job.distanceKm / 82));
       askDispatchConfirm({
         title: '🚛 Tam Filo Sefer Onayı',
         route: `${CITY_MAP[job.originCityId]?.name} → ${CITY_MAP[job.destCityId]?.name}`,
-        details: `${job.cargoName} • ⚖️ ${w} ton • ${job.distanceKm} km (~${eta} oyun saati)`,
+        details: `${job.cargoName} • ⚖️ ${w} ton`,
         rewardText: `Brüt Navlun: ${job.grossReward.toLocaleString('tr-TR')} ₺`,
-        onConfirm: () => {
-          const res = dispatchCargoJob(state, truckId, job.id);
+        originCityId: job.originCityId,
+        destCityId: job.destCityId,
+        truckMaxSpeedKmh: model ? 84 * model.speedBonus : 84,
+        fuelCostPerKm: model ? (model.fuelPer100Km / 100) * state.fuelPricePerLiter : 18,
+        onConfirm: (pref) => {
+          const res = dispatchCargoJob(state, truckId, job.id, pref);
           if (res.ok) {
             sound.playDispatch();
             showToast('Şirket tırı sefere çıktı!');
@@ -2054,16 +2128,21 @@ export function mountModernApp(root: HTMLElement): void {
     if (el.dataset.dispatchTractor && el.dataset.job) {
       const truckId = el.dataset.dispatchTractor;
       const job = state.marketJobs[el.dataset.job];
-      if (!job) return;
+      const truck = state.trucks[truckId];
+      if (!job || !truck) return;
+      const model = TRUCK_MODEL_MAP[truck.modelId];
       const w = estimateCargoWeightTons(job.trailerType, job.cargoName, job.distanceKm);
-      const eta = Math.max(1, Math.ceil(job.distanceKm / 80));
       askDispatchConfirm({
         title: '🚛 Çekici (Dorsesiz) Sefer Onayı',
         route: `${CITY_MAP[job.originCityId]?.name} → ${CITY_MAP[job.destCityId]?.name}`,
-        details: `${job.cargoName} • ⚖️ ${w} ton • ${job.distanceKm} km (~${eta} oyun saati)`,
+        details: `${job.cargoName} • ⚖️ ${w} ton`,
         rewardText: `Kazanç: ${job.tractorOnlyReward.toLocaleString('tr-TR')} ₺`,
-        onConfirm: () => {
-          const res = dispatchTractorOnlyJob(state, truckId, job.id);
+        originCityId: job.originCityId,
+        destCityId: job.destCityId,
+        truckMaxSpeedKmh: model ? 84 * model.speedBonus : 84,
+        fuelCostPerKm: model ? (model.fuelPer100Km / 100) * state.fuelPricePerLiter : 18,
+        onConfirm: (pref) => {
+          const res = dispatchTractorOnlyJob(state, truckId, job.id, pref);
           if (res.ok) sound.playDispatch();
           showToast(res.ok ? 'Çekici sefere çıktı!' : `Hata: ${res.error}`);
           renderHud();
@@ -2083,15 +2162,21 @@ export function mountModernApp(root: HTMLElement): void {
     if (el.dataset.dispatchContract && el.dataset.contractTruck) {
       const cnt = state.activeContracts[el.dataset.dispatchContract];
       const truckId = el.dataset.contractTruck;
-      if (!cnt) return;
+      const truck = state.trucks[truckId];
+      if (!cnt || !truck) return;
+      const model = TRUCK_MODEL_MAP[truck.modelId];
       const w = estimateCargoWeightTons(cnt.trailerType, cnt.cargoName, cnt.distanceKm);
       askDispatchConfirm({
         title: '📑 Kontrat Seferi Onayı',
         route: `${CITY_MAP[cnt.originCityId]?.name} → ${CITY_MAP[cnt.destCityId]?.name}`,
-        details: `${cnt.clientName} • ${cnt.cargoName} • ⚖️ ${w} ton • ${cnt.distanceKm} km`,
+        details: `${cnt.clientName} • ${cnt.cargoName} • ⚖️ ${w} ton`,
         rewardText: `Sefer Geliri: ${cnt.rewardPerTrip.toLocaleString('tr-TR')} ₺`,
-        onConfirm: () => {
-          const res = dispatchContractTrip(state, truckId, cnt.id);
+        originCityId: cnt.originCityId,
+        destCityId: cnt.destCityId,
+        truckMaxSpeedKmh: model ? 84 * model.speedBonus : 84,
+        fuelCostPerKm: model ? (model.fuelPer100Km / 100) * state.fuelPricePerLiter : 18,
+        onConfirm: (pref) => {
+          const res = dispatchContractTrip(state, truckId, cnt.id, pref);
           if (res.ok) sound.playDispatch();
           showToast(res.ok ? 'Kontrat seferi başladı!' : `Hata: ${res.error}`);
           renderHud();
@@ -2110,15 +2195,21 @@ export function mountModernApp(root: HTMLElement): void {
     if (el.dataset.dispatchTender && el.dataset.tenderTruck) {
       const tnd = state.activeTenders[el.dataset.dispatchTender];
       const truckId = el.dataset.tenderTruck;
-      if (!tnd) return;
+      const truck = state.trucks[truckId];
+      if (!tnd || !truck) return;
+      const model = TRUCK_MODEL_MAP[truck.modelId];
       const w = estimateCargoWeightTons(tnd.trailerType, tnd.title, 400);
       askDispatchConfirm({
         title: '🏛️ İhale Seferi Onayı',
         route: `${CITY_MAP[tnd.originCityId]?.name} → ${CITY_MAP[tnd.destCityId]?.name}`,
         details: `${tnd.title} • ⚖️ ${w} ton`,
         rewardText: `Sefer Geliri: ${tnd.rewardPerTrip.toLocaleString('tr-TR')} ₺`,
-        onConfirm: () => {
-          const res = dispatchTenderTrip(state, truckId, tnd.id);
+        originCityId: tnd.originCityId,
+        destCityId: tnd.destCityId,
+        truckMaxSpeedKmh: model ? 84 * model.speedBonus : 84,
+        fuelCostPerKm: model ? (model.fuelPer100Km / 100) * state.fuelPricePerLiter : 18,
+        onConfirm: (pref) => {
+          const res = dispatchTenderTrip(state, truckId, tnd.id, pref);
           if (res.ok) sound.playDispatch();
           showToast(res.ok ? 'İhale seferi başladı!' : `Hata: ${res.error}`);
           renderHud();
@@ -2176,6 +2267,23 @@ export function mountModernApp(root: HTMLElement): void {
         showToast('Müdür modu güncellendi.');
       }
       renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.mgrRouteBranch && el.dataset.mgrRoute) {
+      const res = setBranchRoutePreference(
+        state,
+        el.dataset.mgrRouteBranch,
+        el.dataset.mgrRoute as RoutePreference
+      );
+      if (res.ok) {
+        sound.playClick();
+        showToast(
+          el.dataset.mgrRoute === 'economic'
+            ? 'Müdür rotası: Ekonomik / Ücretsiz'
+            : 'Müdür rotası: Otoyol Tercih Et (Hızlı)'
+        );
+      }
       renderSheet();
       return;
     }

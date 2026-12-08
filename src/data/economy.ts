@@ -132,7 +132,9 @@ export const ECONOMY = {
   driverTripBonusMin: 2000,
   driverTripBonusMax: 4000,
   truckMonthlyFixedCost: 28000,
-  highwayTollPerKm: 1.6,
+  highwayTollPerKm: 3.0,
+  borderCargoMultiplier: 1.18,
+  borderCustomsExtraHours: 1.5,
   branchOpenCost: 350000,
   parkingDailyFee: 750,
   maintenanceCostPerKm: 5.4,
@@ -168,6 +170,14 @@ export const CARGO_NAMES: Record<TrailerType, readonly string[]> = {
   tipper: ['Buğday / Tahıl', 'İnşaat Çimentosu', 'Mermer Blok', 'Maden Cevheri', 'Çelik Profil'],
   tanker: ['Motorin Sevkiyatı', 'Endüstriyel Kimyasal', 'Sıvı Yağ', 'LPG Tankeri'],
   lowbed: ['İş Makinesi (Ekskavatör)', 'Trafo Ünitesi', 'Fabrika Presi', 'Rüzgar Türbini Parçası'],
+};
+
+export const BORDER_CARGO_NAMES: Record<TrailerType, readonly string[]> = {
+  curtainsider: ['Gümrüklü İhracat Yükü', 'T1 Transit Tekstil', 'Uluslararası Konsinye'],
+  reefer: ['İhracat Soğuk Zincir', 'Gümrüklü Yaş Meyve-Sebze', 'Transit Donuk Gıda'],
+  tipper: ['Sınır Maden İhracatı', 'Dökme Çimento Transit'],
+  tanker: ['Uluslararası ADR Tank', 'Sınır Yakıt/Kimyasal Transit'],
+  lowbed: ['Sınır Proje Ağır Ekipman', 'İhracat İş Makinesi'],
 };
 
 export const DRIVER_NAMES: readonly string[] = [

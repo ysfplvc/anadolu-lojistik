@@ -1,5 +1,5 @@
 import { CITIES, CITY_MAP } from '../data/cities';
-import { CARGO_NAMES, CONTRACT_CLIENTS, ECONOMY, SEASON_MULTIPLIERS } from '../data/economy';
+import { BORDER_CARGO_NAMES, CARGO_NAMES, CONTRACT_CLIENTS, ECONOMY, SEASON_MULTIPLIERS } from '../data/economy';
 import { TRAILER_MODEL_MAP } from '../data/fleet';
 import { nextRandom, pickOne, randomInt } from './rng';
 import { findRoute } from './routing';
@@ -36,9 +36,13 @@ export function generateSpotJob(state: GameState, forcedOriginCityId?: string): 
   const trailerDef = TRAILER_MODEL_MAP[trailerType];
   const seasonMul = SEASON_MULTIPLIERS[state.calendar.season];
 
+  const isBorderGate = Boolean(origin.isBorder || dest.isBorder);
+  const isBorderCargo = isBorderGate && nextRandom(state) < 0.55;
+
   let demandFactor = 0.92 + nextRandom(state) * 0.2;
   if (trailerType === 'reefer') demandFactor *= seasonMul.reeferDemand;
   if (trailerType === 'tipper') demandFactor *= seasonMul.tipperDemand;
+  if (isBorderCargo) demandFactor *= ECONOMY.borderCargoMultiplier;
 
   const grossReward = Math.round(
     route.totalDistanceKm * ECONOMY.baseRatePerKm * trailerDef.rateMultiplier * demandFactor
@@ -46,17 +50,20 @@ export function generateSpotJob(state: GameState, forcedOriginCityId?: string): 
   const tractorOnlyReward = Math.round(grossReward * ECONOMY.tractorOnlyCommissionRate);
   const freelancerReward = Math.round(grossReward * ECONOMY.freelancerCommissionRate);
 
+  const cargoPool = isBorderCargo ? BORDER_CARGO_NAMES[trailerType] : CARGO_NAMES[trailerType];
+
   const job: SpotJob = {
     id: nextId(state, 'job'),
     originCityId: origin.id,
     destCityId: dest.id,
-    cargoName: pickOne(state, CARGO_NAMES[trailerType]),
+    cargoName: pickOne(state, cargoPool),
     trailerType,
     distanceKm: route.totalDistanceKm,
     grossReward,
     tractorOnlyReward,
     freelancerReward,
     expiresAtHour: state.calendar.totalHours + ECONOMY.jobExpiryHours,
+    isBorderCargo: isBorderCargo || undefined,
   };
 
   state.marketJobs[job.id] = job;

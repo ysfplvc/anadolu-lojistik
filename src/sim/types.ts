@@ -9,6 +9,7 @@ export type DriverCert = 'reefer' | 'adr' | 'heavy' | 'eco';
 export type FuelTrend = 'rising' | 'stable' | 'falling';
 export type RoadEventStatus = 'warning' | 'slow' | 'closed';
 export type ManagerMode = 'contracts_first' | 'autonomous' | 'paused';
+export type RoutePreference = 'fastest' | 'economic';
 export type GameMode = 'career' | 'test';
 
 export interface CalendarState {
@@ -31,6 +32,7 @@ export interface SpotJob {
   tractorOnlyReward: number;
   freelancerReward: number;
   expiresAtHour: number;
+  isBorderCargo?: boolean;
 }
 
 export interface ContractOffer {
@@ -99,6 +101,7 @@ export interface ActiveTrip {
   driverBonus: number;
   loadingHoursRemaining: number;
   cargoName: string;
+  routePreference?: RoutePreference;
 }
 
 export interface Truck {
@@ -142,6 +145,7 @@ export interface Branch {
   managerId: string | null;
   managerName: string | null;
   managerMode: ManagerMode;
+  routePreference?: RoutePreference;
 }
 
 export interface RivalCompany {

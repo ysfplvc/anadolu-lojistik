@@ -467,6 +467,7 @@ export class TurkeyMapRenderer {
     isPort?: boolean;
     isJunction?: boolean;
     economyWeight?: number;
+    elevationM?: number;
   }): void {
     const city = this.getSelectedEditorCity();
     if (!city) return;
@@ -492,6 +493,9 @@ export class TurkeyMapRenderer {
     if (typeof patch.economyWeight === 'number') {
       city.economyWeight = Math.max(1, Math.min(5, Math.round(patch.economyWeight)));
     }
+    if (typeof patch.elevationM === 'number' && !Number.isNaN(patch.elevationM)) {
+      city.elevationM = Math.max(0, Math.min(4000, Math.round(patch.elevationM)));
+    }
     saveCustomMapData(this.customMap);
     this.rebuildGeometry();
     this.onEditorChange?.(`${city.name} güncellendi`);
@@ -516,19 +520,29 @@ export class TurkeyMapRenderer {
     this.onEditorChange?.(`${city.name} ve bağlı ${removedRoadIds.length} yol silindi`);
   }
 
-  public updateSelectedRoad(patch: { roadClass?: RoadClass; distanceKm?: number; passName?: string }): void {
+  public updateSelectedRoad(patch: {
+    roadClass?: RoadClass;
+    distanceKm?: number;
+    passName?: string;
+    isPass?: boolean;
+  }): void {
     const road = this.getSelectedEditorRoad();
     if (!road) return;
     this.pushUndo();
     if (patch.roadClass) {
       road.roadClass = patch.roadClass;
-      road.speedLimitKmh = patch.roadClass === 'highway' ? 88 : patch.roadClass === 'divided' ? 76 : 62;
+      road.speedLimitKmh = patch.roadClass === 'highway' ? 90 : patch.roadClass === 'divided' ? 85 : 80;
     }
     if (typeof patch.distanceKm === 'number' && patch.distanceKm >= 10) {
       road.distanceKm = Math.round(patch.distanceKm);
     }
     if (typeof patch.passName === 'string') {
       road.passName = patch.passName.trim() || undefined;
+      if (road.passName) road.isPass = true;
+    }
+    if (typeof patch.isPass === 'boolean') {
+      road.isPass = patch.isPass;
+      if (!patch.isPass) road.passName = undefined;
     }
     saveCustomMapData(this.customMap);
     this.rebuildGeometry();
@@ -1190,6 +1204,20 @@ export class TurkeyMapRenderer {
         ctx.strokeStyle = pal.mountainFill;
         ctx.lineWidth = 1.25;
         ctx.stroke();
+      }
+      if (road.isPass || road.passName) {
+        const mid = curve[Math.floor(curve.length / 2)];
+        if (mid) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(mid.x, mid.y, 4.2, 0, Math.PI * 2);
+          ctx.fillStyle = '#ca8a04';
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.restore();
+        }
       }
     }
 
