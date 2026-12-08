@@ -19,6 +19,7 @@ import {
   getBranchCapacity,
   payOverdueLoanInstallment,
   repayLoanEarly,
+  setBranchManagePlayerDriver,
   takeLoan,
   trainDriver,
   upgradeBranchGarage,
@@ -220,6 +221,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     // Sv.2'ye yükselt ve müdür ata
     expect(upgradeBranchGarage(state, 'amasya').ok).toBe(true);
     expect(hireBranchManager(state, 'amasya').ok).toBe(true);
+    setBranchManagePlayerDriver(state, 'amasya', true);
 
     const trk = buyTruck(state, 'anadolu_1840', 'amasya');
     const trl = buyTrailer(state, 'curtainsider', 'amasya');
@@ -265,6 +267,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     foundCompany(state, 'Başarım A.Ş.', 'amasya');
     upgradeBranchGarage(state, 'amasya');
     hireBranchManager(state, 'amasya');
+    setBranchManagePlayerDriver(state, 'amasya', true);
 
     const unlocked = evaluateAchievements(state);
     expect(unlocked).toContain('ach_company_founded');
@@ -283,6 +286,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     assignDriver(state, trk.createdId!, 'player');
 
     expect(hireBranchManager(state, 'amasya').ok).toBe(true);
+    setBranchManagePlayerDriver(state, 'amasya', true);
     runBranchManagers(state);
     expect(state.trucks[trk.createdId!].activeTripId).not.toBeNull();
   });
@@ -312,6 +316,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     foundCompany(state, 'Kontrat Öncelik A.Ş.', 'amasya');
     upgradeBranchGarage(state, 'amasya');
     hireBranchManager(state, 'amasya');
+    setBranchManagePlayerDriver(state, 'amasya', true);
 
     const trk = buyTruck(state, 'anadolu_1840', 'amasya');
     const trl = buyTrailer(state, 'curtainsider', 'amasya');
@@ -442,5 +447,41 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     const istCount = Object.values(state.marketJobs).filter((j) => j.originCityId === 'istanbul').length;
     const urfaCount = Object.values(state.marketJobs).filter((j) => j.originCityId === 'sanliurfa').length;
     expect(istCount).toBeGreaterThan(urfaCount);
+  });
+
+  it('şoför ve müdür pazarları çalışır, müdür kurucu şoförü yalnızca seçilirse yönetir', () => {
+    const state = createInitialState(88, 'test');
+    foundCompany(state, 'Anadolu Pazar A.Ş.', 'ankara');
+    upgradeBranchGarage(state, 'ankara');
+
+    expect((state.driverMarket ?? []).length).toBeGreaterThan(2);
+    expect((state.managerMarket ?? []).length).toBeGreaterThan(2);
+
+    const cand = state.driverMarket![state.driverMarket!.length - 1];
+    const hDrv = hireDriver(state, 'ankara', cand.id);
+    expect(hDrv.ok).toBe(true);
+    expect(state.drivers[hDrv.createdId!].level).toBe(cand.level);
+    expect(state.drivers[hDrv.createdId!].monthlySalary).toBe(cand.monthlySalary);
+
+    const mCand = state.managerMarket![0];
+    const hMgr = hireBranchManager(state, 'ankara', mCand.id);
+    expect(hMgr.ok).toBe(true);
+    expect(state.branches['ankara'].managerBonusType).toBe(mCand.bonusType);
+    expect(state.branches['ankara'].managePlayerDriver).toBe(false);
+
+    // Kurucu şoförün tırını kur ve varsayılan (false) iken müdürün sevk etmediğini doğrula
+    state.drivers['player'].cityId = 'ankara';
+    const trk = buyTruck(state, 'anadolu_1840', 'ankara');
+    const trl = buyTrailer(state, 'curtainsider', 'ankara');
+    attachTrailer(state, trk.createdId!, trl.createdId!);
+    expect(assignDriver(state, trk.createdId!, 'player').ok).toBe(true);
+
+    runBranchManagers(state);
+    expect(state.trucks[trk.createdId!].activeTripId).toBeNull();
+
+    // Seçenek açıldığında müdür kurucu şoförü de sevk eder
+    setBranchManagePlayerDriver(state, 'ankara', true);
+    runBranchManagers(state);
+    expect(state.trucks[trk.createdId!].activeTripId).not.toBeNull();
   });
 });

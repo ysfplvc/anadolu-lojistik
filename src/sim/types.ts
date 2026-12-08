@@ -123,6 +123,40 @@ export interface Trailer {
   attachedTruckId: string | null;
 }
 
+export type ManagerBonusType = 'fuel_saver' | 'freight_boost' | 'maint_saver' | 'fast_loading';
+
+export interface DriverRecentTrip {
+  originCityId: string;
+  destCityId: string;
+  cargoName: string;
+  distanceKm: number;
+  revenue: number;
+  day: number;
+  month: number;
+  year: number;
+}
+
+export interface DriverCandidate {
+  id: string;
+  name: string;
+  cityId: string;
+  level: number;
+  xp: number;
+  certifications: DriverCert[];
+  monthlySalary: number;
+  hireFee: number;
+}
+
+export interface ManagerCandidate {
+  id: string;
+  name: string;
+  level: number;
+  bonusType: ManagerBonusType;
+  bonusPct: number;
+  monthlySalary: number;
+  hireFee: number;
+}
+
 export interface Driver {
   id: string;
   name: string;
@@ -131,7 +165,14 @@ export interface Driver {
   activeTripId: string | null;
   monthlySalary: number;
   level: number;
+  xp?: number;
+  color?: string;
   completedJobs: number;
+  totalDistanceKm?: number;
+  totalRevenue?: number;
+  totalFuelCost?: number;
+  totalTollCost?: number;
+  recentTrips?: DriverRecentTrip[];
   isPlayer: boolean;
   driveHoursSinceRest: number; // 0 - 9 saat
   restHoursRemaining: number;  // >0 ise zorunlu dinlenmede
@@ -146,6 +187,12 @@ export interface Branch {
   managerName: string | null;
   managerMode: ManagerMode;
   routePreference?: RoutePreference;
+  managerLevel?: number;
+  managerXp?: number;
+  managerBonusType?: ManagerBonusType;
+  managerBonusPct?: number;
+  managerSalary?: number;
+  managePlayerDriver?: boolean;
 }
 
 export interface RivalCompany {
@@ -253,6 +300,16 @@ export interface EconomyStats {
   completedJobs: number;
   completedContracts: number;
   completedTenders: number;
+  revenueSpot?: number;
+  revenueTractorOnly?: number;
+  revenueContract?: number;
+  revenueTender?: number;
+  revenueFreelance?: number;
+  expenseDriverSalary?: number;
+  expenseManagerSalary?: number;
+  expenseGarageRent?: number;
+  expenseMaintenance?: number;
+  expenseTrainingAndFees?: number;
 }
 
 export interface GameState {
@@ -293,6 +350,8 @@ export interface GameState {
   loans: Record<string, Loan>;
   marketJobs: Record<string, SpotJob>;
   activeTrips: Record<string, ActiveTrip>;
+  driverMarket?: DriverCandidate[];
+  managerMarket?: ManagerCandidate[];
   stats: EconomyStats;
 }
 

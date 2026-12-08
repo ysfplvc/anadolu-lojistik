@@ -251,6 +251,43 @@ function traceVecPath(ctx: CanvasRenderingContext2D, pts: Vec2[]): void {
   }
 }
 
+const EXTREME_FAR_CITY_IDS = new Set(['ankara', 'istanbul']);
+const FAR_HUB_CITY_IDS = new Set([
+  'ankara',
+  'istanbul',
+  'izmir',
+  'antalya',
+  'samsun',
+  'trabzon',
+  'kayseri',
+  'adana',
+  'gaziantep',
+  'erzurum',
+  'malatya',
+  'van',
+]);
+const DRIVER_ROUTE_COLORS = [
+  '#f97316',
+  '#0ea5e9',
+  '#10b981',
+  '#a855f7',
+  '#ef4444',
+  '#eab308',
+  '#ec4899',
+  '#14b8a6',
+  '#6366f1',
+  '#84cc16',
+];
+
+export function getDriverColor(state: GameState, driverId: string): string {
+  const drv = state.drivers[driverId] as (GameState['drivers'][string] & { color?: string }) | undefined;
+  if (drv?.color) return drv.color;
+  if (driverId === 'player') return DRIVER_ROUTE_COLORS[0];
+  const ids = Object.keys(state.drivers).sort();
+  const idx = Math.max(0, ids.indexOf(driverId));
+  return DRIVER_ROUTE_COLORS[idx % DRIVER_ROUTE_COLORS.length];
+}
+
 export class TurkeyMapRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -264,7 +301,7 @@ export class TurkeyMapRenderer {
   private camX = WORLD_W * 0.5;
   private camY = WORLD_H * 0.5;
   private zoom = 1;
-  private minZoom = 0.45;
+  private minZoom = 0.2;
   private maxZoom = 4.2;
 
   private theme: MapTheme = 'dark';
@@ -354,7 +391,9 @@ export class TurkeyMapRenderer {
   public fitTurkey(): void {
     const padX = this.width / WORLD_W;
     const padY = this.height / WORLD_H;
-    this.zoom = Math.max(this.minZoom, Math.min(padX, padY) * 0.95);
+    const fitZoom = Math.min(padX, padY) * 0.94;
+    this.minZoom = Math.min(0.2, fitZoom * 0.85);
+    this.zoom = Math.max(this.minZoom, fitZoom);
     this.camX = WORLD_W * 0.5;
     this.camY = WORLD_H * 0.5;
   }
@@ -472,8 +511,11 @@ export class TurkeyMapRenderer {
     const city = this.getSelectedEditorCity();
     if (!city) return;
     this.pushUndo();
-    if (typeof patch.name === 'string' && patch.name.trim().length > 0) {
-      city.name = patch.name.trim();
+    if (typeof patch.name === 'string') {
+      const trimmed = patch.name.trim();
+      if (trimmed.length > 0 || city.isJunction) {
+        city.name = trimmed;
+      }
     }
     if (typeof patch.isBorder === 'boolean') {
       city.isBorder = patch.isBorder;
@@ -1320,16 +1362,21 @@ export class TurkeyMapRenderer {
 
     ctx.drawImage(this.offscreen, 0, 0, WORLD_W, WORLD_H);
 
-    for (const trip of Object.values(state.activeTrips)) {
+    const claimedRoadIds = new Set<string>();
+    const sortedTrips = Object.values(state.activeTrips).sort((a, b) =>
+      a.id.localeCompare(b.id, undefined, { numeric: true })
+    );
+    for (const trip of sortedTrips) {
       ctx.save();
-      ctx.strokeStyle = pal.routeHighlight;
-      ctx.lineWidth = Math.max(2.2, 3.2 / this.zoom);
+      ctx.strokeStyle = getDriverColor(state, trip.driverId);
+      ctx.lineWidth = Math.max(2.4, 3.4 / this.zoom);
       ctx.setLineDash([8 / this.zoom, 6 / this.zoom]);
       for (let i = 0; i < trip.pathCityIds.length - 1; i++) {
         const a = trip.pathCityIds[i];
         const b = trip.pathCityIds[i + 1];
         const road = findRoadBetween(a, b);
-        if (road && this.roadCurves[road.id]) {
+        if (road && !claimedRoadIds.has(road.id) && this.roadCurves[road.id]) {
+          claimedRoadIds.add(road.id);
           traceVecPath(ctx, this.roadCurves[road.id]);
           ctx.stroke();
         }
@@ -1368,7 +1415,7 @@ export class TurkeyMapRenderer {
           ctx.fillRect(-5.5, -5.5, 11, 11);
           ctx.strokeRect(-5.5, -5.5, 11, 11);
           ctx.restore();
-          if (isSelJ || this.zoom >= 1.4) {
+          if ((isSelJ || this.zoom >= 1.8) && city.name.trim().length > 0) {
             ctx.font = '600 11px system-ui, sans-serif';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'bottom';
@@ -1379,11 +1426,13 @@ export class TurkeyMapRenderer {
             ctx.fillText(city.name, sp.x, sp.y - 9);
           }
         } else {
-          ctx.beginPath();
-          ctx.arc(sp.x, sp.y, 2.6, 0, Math.PI * 2);
-          ctx.fillStyle = pal.cityDot;
-          ctx.fill();
-          if (this.zoom >= 1.45) {
+          if (this.zoom >= 0.85) {
+            ctx.beginPath();
+            ctx.arc(sp.x, sp.y, 2.4, 0, Math.PI * 2);
+            ctx.fillStyle = pal.cityDot;
+            ctx.fill();
+          }
+          if (this.zoom >= 2.1 && city.name.trim().length > 0) {
             ctx.font = '600 11px system-ui, -apple-system, sans-serif';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'bottom';
@@ -1402,6 +1451,10 @@ export class TurkeyMapRenderer {
       const isPlayerHere = playerIdleCityId === city.id;
       const idleWorkers = idleWorkersByCity[city.id] ?? 0;
       const isMajor = city.economyWeight >= 4;
+
+      if (!this.editorMode && this.zoom < 0.55 && !EXTREME_FAR_CITY_IDS.has(city.id) && !isSelected) {
+        continue;
+      }
 
       if (isSelected) {
         ctx.beginPath();
@@ -1531,13 +1584,13 @@ export class TurkeyMapRenderer {
       }
 
       const showLabel =
-        isMajor ||
-        isSelected ||
-        Boolean(branch) ||
-        isPlayerHere ||
-        idleWorkers > 0 ||
-        (city.economyWeight >= 3 && this.zoom >= 1.0) ||
-        this.zoom >= 1.4;
+        this.zoom < 0.55
+          ? EXTREME_FAR_CITY_IDS.has(city.id) || isSelected
+          : this.zoom < 0.85
+            ? FAR_HUB_CITY_IDS.has(city.id) || isSelected || isPlayerHere
+            : this.zoom < 1.2
+              ? FAR_HUB_CITY_IDS.has(city.id) || isMajor || Boolean(branch) || isSelected || isPlayerHere || idleWorkers > 0
+              : true;
       if (showLabel) {
         ctx.font = `${isMajor || branch ? '700 14px' : '600 12.5px'} system-ui, -apple-system, sans-serif`;
         ctx.textAlign = 'center';

@@ -13,6 +13,7 @@ import {
 import { TRAILER_MODELS, TRAILER_MODEL_MAP, TRUCK_MODELS, TRUCK_MODEL_MAP } from '../data/fleet';
 import { t } from '../i18n';
 import {
+  getDriverColor,
   TurkeyMapRenderer,
   type EditorMode,
   type MapTheme,
@@ -51,6 +52,7 @@ import {
   payOverdueLoanInstallment,
   repayLoanEarly,
   setBranchManagerMode,
+  setBranchManagePlayerDriver,
   setBranchRoutePreference,
   startFreelanceJob,
   takeLoan,
@@ -61,6 +63,14 @@ import {
 } from '../sim/actions';
 import { computeForecast, computeLiveAlerts, computeMarketShare } from '../sim/analytics';
 import { createInitialState, getTripSegmentState, runBranchManagers, stepSimulation } from '../sim/engine';
+import {
+  CERT_REQUIRED_LEVEL,
+  MANAGER_BONUS_LABELS,
+  refreshDriverMarket,
+  refreshManagerMarket,
+  xpForNextDriverLevel,
+  xpForNextManagerLevel,
+} from '../sim/market';
 import { findRoute } from '../sim/routing';
 import type {
   ActiveTrip,
@@ -111,8 +121,6 @@ export function mountModernApp(root: HTMLElement): void {
   let contextTarget: { type: 'city'; cityId: string } | { type: 'trip'; tripId: string } | null = null;
   let followTripId: string | null = null;
 
-  const speeds: SpeedMultiplier[] = [0, 1, 2, 4, 8, 16, 32];
-
   root.innerHTML = `
     <div class="modern-shell">
       <div id="map-stage" class="map-stage">
@@ -148,7 +156,7 @@ export function mountModernApp(root: HTMLElement): void {
           <strong style="color:var(--text-main);">🗺️ Gösterge</strong>
         </div>
         <div class="legend-body" style="margin-top:6px; line-height:1.5;">
-          <div>★ Merkez • S1-S3 Şube • ⚡ Müdür</div>
+          <div>★ Merkez • S1-S3 Şube • Oto Müdür</div>
           <div>👤 Ana Şoför • 👷 İşçi</div>
           <div><span style="color:#22c55e;">━</span> Otoyol (Ücretli) • <span style="color:#ef4444;">━</span> 2 Şeritli • <span style="color:#64748b;">━</span> Tek Şeritli</div>
           <div>! Ön Uyarı • ❄ Kar/Tipi • ✕ Kapalı</div>
@@ -406,7 +414,7 @@ export function mountModernApp(root: HTMLElement): void {
         <div class="trip-meta-grid">
           <div class="trip-meta-item">
             <span class="trip-meta-label">Yük Ağırlığı</span>
-            <span class="trip-meta-val">${weightTons > 0 ? `⚖️ ${weightTons} ton` : 'Boş / Yolcu'}</span>
+            <span class="trip-meta-val">${weightTons > 0 ? `${weightTons} ton` : 'Boş / Yolcu'}</span>
           </div>
           <div class="trip-meta-item">
             <span class="trip-meta-label">Seyahat Süresi (Oyun)</span>
@@ -414,7 +422,7 @@ export function mountModernApp(root: HTMLElement): void {
           </div>
           <div class="trip-meta-item">
             <span class="trip-meta-label">Tır Hızı</span>
-            <span class="trip-meta-val">⚡ ${currentSpeedKmh} km/s</span>
+            <span class="trip-meta-val">${currentSpeedKmh} km/s</span>
           </div>
           <div class="trip-meta-item">
             <span class="trip-meta-label">Şoför Durumu</span>
@@ -443,8 +451,11 @@ export function mountModernApp(root: HTMLElement): void {
       const busCost = busRoute
         ? Math.round(ECONOMY.driverTransferCostBase + busRoute.totalDistanceKm * ECONOMY.driverTransferCostPerKm)
         : 0;
+      const readyAwayTrucks = Object.values(state.trucks).filter(
+        (t) => !t.activeTripId && Boolean(t.driverId) && t.cityId !== cityId
+      );
       const branchText = branch
-        ? `${branch.isHq ? '★ Ana Merkez' : '🏢 Şube'} Sv.${branch.garageLevel}${branch.managerId ? ' (⚡ Oto Müdür)' : ''}`
+        ? `${branch.isHq ? '★ Ana Merkez' : '🏢 Şube'} Sv.${branch.garageLevel}${branch.managerId ? ' (Oto Müdür)' : ''}`
         : 'Şube Yok';
 
       contextCard.innerHTML = `
@@ -468,6 +479,11 @@ export function mountModernApp(root: HTMLElement): void {
               : state.companyName && !branch
                 ? `<button class="btn" data-ctx-branch="${cityId}" ${state.money < ECONOMY.branchOpenCost ? 'disabled' : ''}>🏢 Şube Aç</button>`
                 : ''
+          }
+          ${
+            readyAwayTrucks.length > 0
+              ? `<button class="btn" data-ctx-send-driver="${cityId}">🚛 Şoför Gönder</button>`
+              : ''
           }
         </div>
       `;
@@ -710,7 +726,7 @@ export function mountModernApp(root: HTMLElement): void {
       const inp = document.getElementById('ed-city-name') as HTMLInputElement | null;
       const elevInp = document.getElementById('ed-city-elev') as HTMLInputElement | null;
       mapRenderer.updateSelectedCity({
-        name: inp && inp.value.trim() ? inp.value.trim() : undefined,
+        name: inp ? inp.value.trim() : undefined,
         elevationM: elevInp ? Number(elevInp.value) : undefined,
       });
       return;
@@ -846,17 +862,20 @@ export function mountModernApp(root: HTMLElement): void {
 
     hudChips.innerHTML = `
       <button class="hud-chip ${moneyClass}" data-hud-jump="company:overview">💰 ${Math.round(state.money).toLocaleString('tr-TR')} ₺</button>
-      <button class="hud-chip" data-hud-jump="company:overview">⛽ ${state.fuelPricePerLiter.toFixed(1)}₺ ${state.fuelTrend === 'rising' ? '↗' : state.fuelTrend === 'falling' ? '↘' : '→'}</button>
       <button class="hud-chip ${alertClass}" data-hud-jump="menu:alerts">🔔 ${alerts.length}</button>
       <button class="hud-theme-btn" data-hud-theme="1" title="Aydınlık / Karanlık Mod">${theme === 'dark' ? '☀️' : '🌙'}</button>
     `;
 
-    speedPills.innerHTML = speeds
-      .map(
-        (s) =>
-          `<button class="speed-pill ${state.speed === s ? 'active' : ''}" data-speed="${s}">${s === 0 ? '⏸' : `${s}x`}</button>`
-      )
-      .join('');
+    const baseSpeeds: SpeedMultiplier[] = [0, 1, 2, 4];
+    const turboLabel = state.speed >= 8 ? `${state.speed}x` : '8x';
+    speedPills.innerHTML =
+      baseSpeeds
+        .map(
+          (s) =>
+            `<button class="speed-pill ${state.speed === s ? 'active' : ''}" data-speed="${s}">${s === 0 ? '⏸' : `${s}x`}</button>`
+        )
+        .join('') +
+      `<button class="speed-pill ${state.speed >= 8 ? 'active' : ''}" data-speed="turbo" title="8x / 16x / 32x geçişi">${turboLabel}</button>`;
 
     const activeTripsCount = Object.keys(state.activeTrips).length;
     if (activeTripsCount > 0) {
@@ -1041,7 +1060,8 @@ export function mountModernApp(root: HTMLElement): void {
                 </div>
                 <div class="muted">
                   ${CITY_MAP[cnt.originCityId]?.name} → ${CITY_MAP[cnt.destCityId]?.name} • ${TRAILER_MODEL_MAP[cnt.trailerType].name}<br/>
-                  Sefer: ${cnt.rewardPerTrip.toLocaleString('tr-TR')} ₺ • Prim: +${cnt.completionBonus.toLocaleString('tr-TR')} ₺
+                  Sefer Başı Ücret: <strong>${cnt.rewardPerTrip.toLocaleString('tr-TR')} ₺</strong> • Toplam Nakliye Ücreti (${cnt.requiredTrips} Sefer): <strong>${(cnt.rewardPerTrip * cnt.requiredTrips).toLocaleString('tr-TR')} ₺</strong><br/>
+                  Tamamlama Primi: +${cnt.completionBonus.toLocaleString('tr-TR')} ₺
                 </div>
                 <button class="btn primary" data-dispatch-contract="${cnt.id}" data-contract-truck="${readyTruck?.id ?? ''}" ${canSend ? '' : 'disabled'}>
                   ${canSend ? 'Kontrat Seferi Gönder' : `${CITY_MAP[cnt.originCityId]?.name}'da Uygun Tır Yok`}
@@ -1063,7 +1083,9 @@ export function mountModernApp(root: HTMLElement): void {
               </div>
               <div class="muted">
                 ${CITY_MAP[off.originCityId]?.name} → ${CITY_MAP[off.destCityId]?.name} (${off.distanceKm} km) • ${TRAILER_MODEL_MAP[off.trailerType].name}${reqCert ? ` (${DRIVER_CERT_MAP[reqCert].shortLabel})` : ''}<br/>
-                Sefer: ${off.rewardPerTrip.toLocaleString('tr-TR')} ₺ • Prim: +${off.completionBonus.toLocaleString('tr-TR')} ₺
+                Sefer Başı Ücret: <strong>${off.rewardPerTrip.toLocaleString('tr-TR')} ₺</strong> • Toplam Nakliye Ücreti (${off.requiredTrips} Sefer): <strong>${(off.rewardPerTrip * off.requiredTrips).toLocaleString('tr-TR')} ₺</strong><br/>
+                Tamamlama Primi: +${off.completionBonus.toLocaleString('tr-TR')} ₺ • Genel Toplam: <strong>${(off.rewardPerTrip * off.requiredTrips + off.completionBonus).toLocaleString('tr-TR')} ₺</strong><br/>
+                İhlal Cezası: ${off.penaltyFee.toLocaleString('tr-TR')} ₺
               </div>
               <div class="row">
                 <span class="muted">Min. İtibar: ${off.minReputation} (${state.reputation})</span>
@@ -1195,7 +1217,7 @@ export function mountModernApp(root: HTMLElement): void {
                     <strong style="color:var(--accent); font-size:14px;">${shownReward.toLocaleString('tr-TR')} ₺</strong>
                   </div>
                   <div class="row">
-                    <span class="muted">${j.cargoName} • ⚖️ ${weightTons}t • ${j.distanceKm} km (~${estGameHours}s • ${ratePerKm} ₺/km)</span>
+                    <span class="muted">${j.cargoName} • ${weightTons}t • ${j.distanceKm} km (~${estGameHours}s • ${ratePerKm} ₺/km)</span>
                     <span class="badge">${j.isBorderCargo ? '🛂 Sınır • ' : ''}${trlName}${reqCert ? ` (${DRIVER_CERT_MAP[reqCert].shortLabel})` : ''}</span>
                   </div>
                   ${actionBtn}
@@ -1257,6 +1279,7 @@ export function mountModernApp(root: HTMLElement): void {
             tr.kind === 'deadhead' || tr.kind === 'driver_transfer'
               ? 0
               : estimateCargoWeightTons(tr.trailerType, tr.cargoName, tr.totalDistanceKm);
+          const trl = trk?.trailerId ? state.trailers[trk.trailerId] : null;
           return `
             <div class="card">
               <div class="row">
@@ -1265,9 +1288,9 @@ export function mountModernApp(root: HTMLElement): void {
               </div>
               <strong class="card-title">${CITY_MAP[tr.originCityId]?.name} → ${CITY_MAP[tr.destCityId]?.name}</strong>
               <div class="muted">
-                ${tr.cargoName}${weightTons > 0 ? ` • ⚖️ ${weightTons}t` : ''}${tr.reward > 0 ? ` • ${tr.reward.toLocaleString('tr-TR')} ₺` : ''}<br/>
-                👤 ${drv?.name ?? '-'} • ⚡ ${currentSpeedKmh} km/s • ${statusBadge}<br/>
-                ${trk ? `Çekici: ${TRUCK_MODEL_MAP[trk.modelId]?.name ?? trk.modelId}` : tr.kind === 'freelance' ? 'Firma Tırı' : 'Otobüs'}
+                ${tr.cargoName}${weightTons > 0 ? ` • ${weightTons}t` : ''}${tr.reward > 0 ? ` • ${tr.reward.toLocaleString('tr-TR')} ₺` : ''}<br/>
+                👤 ${drv?.name ?? '-'} • ${currentSpeedKmh} km/s • ${statusBadge}<br/>
+                ${trk ? `Çekici: ${TRUCK_MODEL_MAP[trk.modelId]?.name ?? trk.modelId} • Dorse: ${trl ? TRAILER_MODEL_MAP[trl.type]?.name : 'Yok'}` : tr.kind === 'freelance' ? 'Firma Tırı' : 'Otobüs'}
               </div>
               <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
             </div>
@@ -1371,25 +1394,49 @@ export function mountModernApp(root: HTMLElement): void {
               ? `😴 Mola (${Math.ceil(d.restHoursRemaining)}s)`
               : `⏱️ ${d.driveHoursSinceRest.toFixed(1)}/${ECONOMY.tachographMaxDriveHours}s`;
           const missingCerts = DRIVER_CERTS.filter((c) => !d.certifications.includes(c.id));
+          const drvColor = getDriverColor(state, d.id);
+          const nextXp = xpForNextDriverLevel(d.level);
+          const curXp = d.xp ?? 0;
+          const xpPct = Math.min(100, Math.round((curXp / nextXp) * 100));
+          const recentHtml = (d.recentTrips ?? [])
+            .slice(0, 4)
+            .map(
+              (rt) =>
+                `<div class="row" style="font-size:11.5px;"><span>${CITY_MAP[rt.originCityId]?.name ?? rt.originCityId} → ${CITY_MAP[rt.destCityId]?.name ?? rt.destCityId} (${rt.distanceKm} km)</span><strong>+${rt.revenue.toLocaleString('tr-TR')} ₺</strong></div>`
+            )
+            .join('');
           return `
             <div class="card">
               <div class="row">
-                <strong class="card-title">${d.name}${d.isPlayer ? ' (Sen)' : ''}</strong>
+                <strong class="card-title"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${drvColor};margin-right:6px;"></span>${d.name}${d.isPlayer ? ' (Sen)' : ''}</strong>
                 <span class="badge">${d.activeTripId ? 'Yolda' : dCity}</span>
               </div>
-              <div class="muted">${tachoText} • Maaş: ${d.monthlySalary.toLocaleString('tr-TR')} ₺ • ${d.completedJobs} sefer</div>
+              <div class="row" style="font-size:12px;">
+                <span>Deneyim: <strong>Sv.${d.level}</strong> (${curXp}/${nextXp} XP)</span>
+                <span>${tachoText}</span>
+              </div>
+              <div class="progress-track" style="height:5px;"><div class="progress-fill" style="width:${xpPct}%; background:${drvColor};"></div></div>
+              <div class="stat-grid" style="margin-top:4px;">
+                <div class="stat-box"><div class="label">Sefer / Mesafe</div><div class="value" style="font-size:12.5px;">${d.completedJobs} • ${Math.round(d.totalDistanceKm ?? 0).toLocaleString('tr-TR')} km</div></div>
+                <div class="stat-box"><div class="label">Kazandırdığı Gelir</div><div class="value" style="font-size:12.5px;color:var(--success);">${Math.round(d.totalRevenue ?? 0).toLocaleString('tr-TR')} ₺</div></div>
+                <div class="stat-box"><div class="label">Yakıt / HGS</div><div class="value" style="font-size:12.5px;">${Math.round(d.totalFuelCost ?? 0).toLocaleString('tr-TR')} / ${Math.round(d.totalTollCost ?? 0).toLocaleString('tr-TR')} ₺</div></div>
+                <div class="stat-box"><div class="label">Aylık Maaş</div><div class="value" style="font-size:12.5px;">${d.isPlayer ? 'Kurucu' : `${d.monthlySalary.toLocaleString('tr-TR')} ₺`}</div></div>
+              </div>
               <div class="filter-row">
-                ${d.certifications.map((c) => `<span class="badge ok">${DRIVER_CERT_MAP[c].shortLabel}</span>`).join('')}
+                ${d.certifications.map((c) => `<span class="badge ok">${DRIVER_CERT_MAP[c].shortLabel}</span>`).join('') || '<span class="muted" style="font-size:11.5px;">Henüz belge yok</span>'}
               </div>
               <div class="filter-row">
                 ${missingCerts
-                  .map(
-                    (c) =>
-                      `<button class="btn" style="min-height:34px; padding:4px 10px; font-size:12px;" data-train-driver="${d.id}" data-cert="${c.id}" ${state.money < c.trainingCost ? 'disabled' : ''}>+${c.shortLabel} (${(c.trainingCost / 1000).toFixed(0)}K)</button>`
-                  )
+                  .map((c) => {
+                    const reqLvl = CERT_REQUIRED_LEVEL[c.id] ?? 1;
+                    const freeByExp = d.level >= reqLvl;
+                    const cost = freeByExp ? 0 : c.trainingCost;
+                    return `<button class="btn" style="min-height:34px; padding:4px 10px; font-size:12px;" data-train-driver="${d.id}" data-cert="${c.id}" ${state.money < cost ? 'disabled' : ''}>+${c.shortLabel} ${freeByExp ? '(Deneyim: Ücretsiz)' : `(${(cost / 1000).toFixed(0)}K • Sv.${reqLvl} ücretsiz)`}</button>`;
+                  })
                   .join('')}
                 ${canTransfer ? `<button class="btn primary" style="min-height:34px; padding:4px 10px; font-size:12px;" data-transfer-driver="${d.id}" data-dest="${selectedCityId}">Transfer → ${CITY_MAP[selectedCityId]?.name}</button>` : ''}
               </div>
+              ${recentHtml ? `<div style="margin-top:4px;padding-top:6px;border-top:1px solid var(--border-color);"><div class="muted" style="font-size:11px;margin-bottom:2px;">Son Seferler</div>${recentHtml}</div>` : ''}
             </div>
           `;
         })
@@ -1439,9 +1486,22 @@ export function mountModernApp(root: HTMLElement): void {
       </div>
       <div class="card">
         <div class="row">
-          <div><strong class="card-title">👷 Yeni Şoför İşe Al</strong><div class="muted">${ECONOMY.hiredDriverBaseSalary.toLocaleString('tr-TR')} ₺/ay + prim</div></div>
-          <button class="btn primary" data-hire-driver="1" ${state.money < ECONOMY.hiredDriverSignOnFee ? 'disabled' : ''}>${ECONOMY.hiredDriverSignOnFee.toLocaleString('tr-TR')} ₺</button>
+          <strong class="card-title">👷 Şoför İşe Alım Pazarı</strong>
+          <button class="btn" style="min-height:32px;padding:4px 10px;font-size:12px;" data-refresh-driver-market="1">🔄 Yenile</button>
         </div>
+        ${(state.driverMarket ?? [])
+          .map(
+            (cand) => `
+              <div class="row" style="padding:6px 0; border-top:1px solid var(--border-color);">
+                <div>
+                  <strong>${cand.name}</strong> <span class="badge">Sv.${cand.level}</span>
+                  <div class="muted">${cand.monthlySalary.toLocaleString('tr-TR')} ₺/ay • ${cand.certifications.length > 0 ? cand.certifications.map((c) => DRIVER_CERT_MAP[c].shortLabel).join(', ') : 'Belgesiz (Yeni)'}</div>
+                </div>
+                <button class="btn primary" data-hire-driver-cand="${cand.id}" ${state.money < cand.hireFee ? 'disabled' : ''}>${cand.hireFee === 0 ? 'Ücretsiz Al' : `${cand.hireFee.toLocaleString('tr-TR')} ₺`}</button>
+              </div>
+            `
+          )
+          .join('') || '<p class="muted">Pazarda aday kalmadı.</p>'}
       </div>
     `;
   }
@@ -1485,24 +1545,49 @@ export function mountModernApp(root: HTMLElement): void {
               </div>
               <div class="muted">
                 Kapasite: ${used}/${lvlDef.capacity} Tır • İndirim: %${Math.round(lvlDef.discountRate * 100)} • Gider: ${lvlDef.monthlyUpkeep.toLocaleString('tr-TR')} ₺/ay
-                ${b.garageLevel === 3 ? '<br/><strong style="color:var(--success);">⚡ Hub Bonusu: +%12 Gelir</strong>' : ''}
+                ${b.garageLevel === 3 ? '<br/><strong style="color:var(--success);">Hub Bonusu: +%12 Gelir</strong>' : ''}
               </div>
               ${
                 b.managerId
-                  ? `<div class="row"><span>👔 ${b.managerName}</span><button class="btn danger" style="min-height:34px; padding:4px 10px;" data-fire-manager="${b.cityId}">Görevden Al</button></div>
+                  ? `<div class="row">
+                       <span>👔 <strong>${b.managerName}</strong> (Sv.${b.managerLevel ?? 1} • ${MANAGER_BONUS_LABELS[b.managerBonusType ?? 'freight_boost']} +%${b.managerBonusPct ?? 5})</span>
+                       <button class="btn danger" style="min-height:34px; padding:4px 10px;" data-fire-manager="${b.cityId}">Görevden Al</button>
+                     </div>
+                     <div class="muted" style="font-size:11.5px;">Müdür XP: ${b.managerXp ?? 0}/${xpForNextManagerLevel(b.managerLevel ?? 1)} • Maaş: ${(b.managerSalary ?? ECONOMY.branchManagerMonthlySalary).toLocaleString('tr-TR')} ₺/ay</div>
                      <div class="filter-row">
                        <button class="filter-btn ${b.managerMode === 'contracts_first' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="contracts_first">İhale/Kontrat</button>
                        <button class="filter-btn ${b.managerMode === 'autonomous' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="autonomous">Serbest Oto</button>
                        <button class="filter-btn ${b.managerMode === 'paused' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="paused">Duraklat</button>
-                       <button class="btn" style="min-height:34px; padding:4px 10px;" data-run-managers-now="1">⚡ Sevk Et</button>
+                       <button class="btn" style="min-height:34px; padding:4px 10px;" data-run-managers-now="1">Sevk Et</button>
                      </div>
                      <div class="filter-row">
                        <span class="muted" style="font-size:11px;">Rota:</span>
                        <button class="filter-btn ${(b.routePreference ?? 'fastest') === 'fastest' ? 'active' : ''}" data-mgr-route-branch="${b.cityId}" data-mgr-route="fastest">🟢 Otoyol (Hızlı)</button>
                        <button class="filter-btn ${b.routePreference === 'economic' ? 'active' : ''}" data-mgr-route-branch="${b.cityId}" data-mgr-route="economic">🔴 Ekonomik (Ücretsiz)</button>
+                     </div>
+                     <div class="filter-row">
+                       <button class="filter-btn ${b.managePlayerDriver ? 'active' : ''}" data-mgr-player-branch="${b.cityId}" data-mgr-player="${b.managePlayerDriver ? '0' : '1'}">${b.managePlayerDriver ? '✅ Kurucu Şoförü de Yönetiyor' : '☐ Kurucu Şoförü de Yönet'}</button>
                      </div>`
                   : b.garageLevel >= 2
-                    ? `<button class="btn primary" data-hire-manager="${b.cityId}" ${state.money < ECONOMY.branchManagerSignOnFee ? 'disabled' : ''}>👔 Müdür Ata (${ECONOMY.branchManagerSignOnFee.toLocaleString('tr-TR')} ₺)</button>`
+                    ? `<div style="border-top:1px solid var(--border-color);padding-top:8px;">
+                         <div class="row" style="margin-bottom:6px;">
+                           <strong style="font-size:13px;">👔 Müdür Personel Pazarı</strong>
+                           <button class="btn" style="min-height:30px;padding:3px 9px;font-size:11.5px;" data-refresh-manager-market="1">🔄 Yenile</button>
+                         </div>
+                         ${(state.managerMarket ?? [])
+                           .map(
+                             (mc) => `
+                               <div class="row" style="padding:5px 0; border-top:1px solid var(--border-color);">
+                                 <div>
+                                   <strong>${mc.name}</strong> <span class="badge">Sv.${mc.level}</span>
+                                   <div class="muted" style="font-size:11.5px;">${MANAGER_BONUS_LABELS[mc.bonusType]} +%${mc.bonusPct} • ${mc.monthlySalary.toLocaleString('tr-TR')} ₺/ay</div>
+                                 </div>
+                                 <button class="btn primary" style="min-height:34px;padding:4px 10px;font-size:12px;" data-hire-manager="${b.cityId}" data-manager-cand="${mc.id}" ${state.money < mc.hireFee ? 'disabled' : ''}>Ata (${mc.hireFee.toLocaleString('tr-TR')} ₺)</button>
+                               </div>
+                             `
+                           )
+                           .join('')}
+                       </div>`
                     : `<span class="muted">👔 Müdür atamak için Garajı Sv.2 yap.</span>`
               }
               ${
@@ -1620,6 +1705,25 @@ export function mountModernApp(root: HTMLElement): void {
 
     const fc = computeForecast(state);
     const netColor = fc.avgMonthlyNet >= 0 ? 'var(--success)' : 'var(--danger)';
+    const st = state.stats;
+    const revSpot = Math.round(st.revenueSpot ?? 0);
+    const revTractor = Math.round(st.revenueTractorOnly ?? 0);
+    const revContract = Math.round(st.revenueContract ?? 0);
+    const revTender = Math.round(st.revenueTender ?? 0);
+    const revFreelance = Math.round(st.revenueFreelance ?? 0);
+    const totRev = Math.round(st.totalRevenue);
+
+    const expFuel = Math.round(st.totalFuelCost);
+    const expToll = Math.round(st.totalTollCost);
+    const expDrvSal = Math.round(st.expenseDriverSalary ?? st.totalSalaryCost);
+    const expMgrSal = Math.round(st.expenseManagerSalary ?? 0);
+    const expMaint = Math.round(st.expenseMaintenance ?? 0);
+    const expRent = Math.round(st.expenseGarageRent ?? st.totalUpkeepCost);
+    const expFees = Math.round(st.expenseTrainingAndFees ?? 0);
+    const expLoanInt = Math.round(st.totalLoanInterestPaid);
+    const totExp = Math.round(st.totalFuelCost + st.totalTollCost + st.totalSalaryCost + st.totalUpkeepCost + st.totalLoanInterestPaid);
+    const netTotal = totRev - totExp;
+
     return `
       ${subNav}
       <div class="card">
@@ -1629,6 +1733,32 @@ export function mountModernApp(root: HTMLElement): void {
           <div class="stat-box"><div class="label">Ort. Aylık Net</div><div class="value" style="color:${netColor};">${fc.avgMonthlyNet >= 0 ? '+' : ''}${fc.avgMonthlyNet.toLocaleString('tr-TR')} ₺</div></div>
           <div class="stat-box"><div class="label">Filo Doluluk</div><div class="value">%${fc.fleetUtilizationPct}</div></div>
           <div class="stat-box"><div class="label">Boş Dönüş</div><div class="value">%${fc.deadheadRatioPct}</div></div>
+        </div>
+      </div>
+      <div class="card">
+        <strong class="card-title">🧾 Ayrıntılı Gelir / Gider Dökümü (Toplam)</strong>
+        <div class="muted" style="font-size:12px;margin-top:4px;"><strong>Gelirler</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>📦 Spot Yükler (Tam Filo)</span><strong>${revSpot.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>🚛 Çekici Kiralama</span><strong>${revTractor.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>📑 Kontratlar</span><strong>${revContract.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>🏛️ Büyük İhaleler</span><strong>${revTender.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>👤 Serbest Şoför</span><strong>${revFreelance.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:13px;border-top:1px solid var(--border-color);padding-top:4px;margin-top:4px;"><strong>Toplam Gelir</strong><strong style="color:var(--success);">${totRev.toLocaleString('tr-TR')} ₺</strong></div>
+
+        <div class="muted" style="font-size:12px;margin-top:8px;"><strong>Giderler</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>⛽ Yakıt / Mazot</span><strong>-${expFuel.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>🛣️ Otoyol HGS Ücretleri</span><strong>-${expToll.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>👷 Şoför Maaş & Prim</span><strong>-${expDrvSal.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>👔 Şube Müdürü Maaşları</span><strong>-${expMgrSal.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>🔧 Km Bakım & Lastik</span><strong>-${expMaint.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>🏢 Garaj Kirası & Sabit Gider</span><strong>-${expRent.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>🎓 Eğitim, İşe Alım & Ceza</span><strong>-${expFees.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>🏦 Kredi Faizi</span><strong>-${expLoanInt.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:13px;border-top:1px solid var(--border-color);padding-top:4px;margin-top:4px;"><strong>Toplam Gider</strong><strong style="color:var(--danger);">-${totExp.toLocaleString('tr-TR')} ₺</strong></div>
+
+        <div class="row" style="font-size:14px;border-top:1px solid var(--border-color);padding-top:6px;margin-top:6px;">
+          <strong>Net Kâr / Zarar</strong>
+          <strong style="color:${netTotal >= 0 ? 'var(--success)' : 'var(--danger)'};">${netTotal >= 0 ? '+' : ''}${netTotal.toLocaleString('tr-TR')} ₺</strong>
         </div>
       </div>
       ${renderRevenueExpenseChart(state.history, state.currentMonthRevenue, state.currentMonthExpenses)}
@@ -1927,13 +2057,57 @@ export function mountModernApp(root: HTMLElement): void {
     if (btn.dataset.ctxTrips) {
       fleetSubTab = 'trips';
       openSection('fleet');
+      return;
+    }
+    if (btn.dataset.ctxSendDriver) {
+      const targetCityId = btn.dataset.ctxSendDriver;
+      const readyTrucks = Object.values(state.trucks).filter(
+        (t) => !t.activeTripId && Boolean(t.driverId) && t.cityId !== targetCityId
+      );
+      if (readyTrucks.length === 0) {
+        showToast('Gönderilebilecek boşta şoförlü çekici yok.');
+        return;
+      }
+      // En yakın müsait çekiciyi (öncelik kurucu şoförde değilse ilk uygunu) seç
+      const chosen = readyTrucks[0];
+      const drv = chosen.driverId ? state.drivers[chosen.driverId] : null;
+      const model = TRUCK_MODEL_MAP[chosen.modelId];
+      askDispatchConfirm({
+        title: '🚛 Boş Sefer / Şoför Gönder',
+        route: `${CITY_MAP[chosen.cityId]?.name ?? chosen.cityId} → ${CITY_MAP[targetCityId]?.name ?? targetCityId}`,
+        details: `${drv?.name ?? 'Şoför'} • ${model?.name ?? chosen.modelId}`,
+        rewardText: 'Boş Sefer (Gelir: 0 ₺)',
+        originCityId: chosen.cityId,
+        destCityId: targetCityId,
+        truckMaxSpeedKmh: model ? 84 * model.speedBonus : 84,
+        fuelCostPerKm: model ? (model.fuelPer100Km / 100) * state.fuelPricePerLiter : 18,
+        onConfirm: (pref) => {
+          const res = dispatchDeadhead(state, chosen.id, targetCityId, pref);
+          if (!res.ok) showToast(`Gönderilemedi: ${res.error ?? 'hata'}`);
+          else {
+            sound.playDispatch();
+            renderHud();
+            renderSheet();
+            renderContextCard();
+            showToast(`${drv?.name ?? 'Tır'} ${CITY_MAP[targetCityId]?.name ?? targetCityId} yönüne sevk edildi.`);
+          }
+        },
+      });
     }
   });
 
   speedPills.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-speed]');
     if (!btn) return;
-    const next = Number(btn.dataset.speed) as SpeedMultiplier;
+    let next: SpeedMultiplier;
+    if (btn.dataset.speed === 'turbo') {
+      if (state.speed < 8) next = 8;
+      else if (state.speed === 8) next = 16;
+      else if (state.speed === 16) next = 32;
+      else next = 8;
+    } else {
+      next = Number(btn.dataset.speed) as SpeedMultiplier;
+    }
     state.speed = next;
     if (next > 0) lastNonZeroSpeed = next;
     sound.playClick();
@@ -2083,7 +2257,7 @@ export function mountModernApp(root: HTMLElement): void {
       askDispatchConfirm({
         title: '📦 Serbest Sefer Onayı',
         route: `${CITY_MAP[job.originCityId]?.name} → ${CITY_MAP[job.destCityId]?.name}`,
-        details: `${job.cargoName} • ⚖️ ${w} ton`,
+        details: `${job.cargoName} • ${w} ton`,
         rewardText: `Kazanç: ${job.freelancerReward.toLocaleString('tr-TR')} ₺`,
         originCityId: job.originCityId,
         destCityId: job.destCityId,
@@ -2111,7 +2285,7 @@ export function mountModernApp(root: HTMLElement): void {
       askDispatchConfirm({
         title: '🚛 Tam Filo Sefer Onayı',
         route: `${CITY_MAP[job.originCityId]?.name} → ${CITY_MAP[job.destCityId]?.name}`,
-        details: `${job.cargoName} • ⚖️ ${w} ton`,
+        details: `${job.cargoName} • ${w} ton`,
         rewardText: `Brüt Navlun: ${job.grossReward.toLocaleString('tr-TR')} ₺`,
         originCityId: job.originCityId,
         destCityId: job.destCityId,
@@ -2141,7 +2315,7 @@ export function mountModernApp(root: HTMLElement): void {
       askDispatchConfirm({
         title: '🚛 Çekici (Dorsesiz) Sefer Onayı',
         route: `${CITY_MAP[job.originCityId]?.name} → ${CITY_MAP[job.destCityId]?.name}`,
-        details: `${job.cargoName} • ⚖️ ${w} ton`,
+        details: `${job.cargoName} • ${w} ton`,
         rewardText: `Kazanç: ${job.tractorOnlyReward.toLocaleString('tr-TR')} ₺`,
         originCityId: job.originCityId,
         destCityId: job.destCityId,
@@ -2175,7 +2349,7 @@ export function mountModernApp(root: HTMLElement): void {
       askDispatchConfirm({
         title: '📑 Kontrat Seferi Onayı',
         route: `${CITY_MAP[cnt.originCityId]?.name} → ${CITY_MAP[cnt.destCityId]?.name}`,
-        details: `${cnt.clientName} • ${cnt.cargoName} • ⚖️ ${w} ton`,
+        details: `${cnt.clientName} • ${cnt.cargoName} • ${w} ton`,
         rewardText: `Sefer Geliri: ${cnt.rewardPerTrip.toLocaleString('tr-TR')} ₺`,
         originCityId: cnt.originCityId,
         destCityId: cnt.destCityId,
@@ -2208,7 +2382,7 @@ export function mountModernApp(root: HTMLElement): void {
       askDispatchConfirm({
         title: '🏛️ İhale Seferi Onayı',
         route: `${CITY_MAP[tnd.originCityId]?.name} → ${CITY_MAP[tnd.destCityId]?.name}`,
-        details: `${tnd.title} • ⚖️ ${w} ton`,
+        details: `${tnd.title} • ${w} ton`,
         rewardText: `Sefer Geliri: ${tnd.rewardPerTrip.toLocaleString('tr-TR')} ₺`,
         originCityId: tnd.originCityId,
         destCityId: tnd.destCityId,
@@ -2247,7 +2421,7 @@ export function mountModernApp(root: HTMLElement): void {
       return;
     }
     if (el.dataset.hireManager) {
-      const res = hireBranchManager(state, el.dataset.hireManager);
+      const res = hireBranchManager(state, el.dataset.hireManager, el.dataset.managerCand);
       if (res.ok) {
         runBranchManagers(state);
         sound.playCoin();
@@ -2258,6 +2432,21 @@ export function mountModernApp(root: HTMLElement): void {
       }
       renderHud();
       renderSheet();
+      return;
+    }
+    if (el.dataset.refreshManagerMarket) {
+      refreshManagerMarket(state);
+      sound.playClick();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.mgrPlayerBranch) {
+      const enabled = el.dataset.mgrPlayer === '1';
+      if (setBranchManagePlayerDriver(state, el.dataset.mgrPlayerBranch, enabled).ok) {
+        sound.playClick();
+        showToast(enabled ? 'Müdür artık kurucu şoförü de yönetecek.' : 'Müdür yalnızca işçi şoförleri yönetecek.');
+        renderSheet();
+      }
       return;
     }
     if (el.dataset.fireManager) {
@@ -2321,6 +2510,19 @@ export function mountModernApp(root: HTMLElement): void {
     if (el.dataset.buyTrailer) {
       const res = buyTrailer(state, el.dataset.buyTrailer as TrailerType, ensureDeliveryBranch(), false);
       showToast(res.ok ? 'Yeni dorse garaja teslim edildi.' : `Hata: ${res.error}`);
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.refreshDriverMarket) {
+      refreshDriverMarket(state);
+      sound.playClick();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.hireDriverCand) {
+      const res = hireDriver(state, ensureDeliveryBranch(), el.dataset.hireDriverCand);
+      showToast(res.ok ? 'Yeni şoför işe alındı.' : `Hata: ${res.error}`);
       renderHud();
       renderSheet();
       return;

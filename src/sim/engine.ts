@@ -7,7 +7,7 @@ import { dispatchCargoJob, dispatchContractTrip, dispatchDeadhead, dispatchTende
 import { evaluateAchievements } from './achievements';
 import { computeLiveAlerts, pushNotification } from './analytics';
 import { computeSegmentPhysics, findRoute } from './routing';
-import { refreshMarket } from './market';
+import { refreshMarket, xpForNextDriverLevel, xpForNextManagerLevel } from './market';
 import { nextRandom, pickOne } from './rng';
 import type { ActiveTrip, GameMode, GameState, Season } from './types';
 
@@ -325,6 +325,7 @@ export function runBranchManagers(state: GameState): void {
 
       const driver = state.drivers[truck.driverId];
       if (!driver || driver.activeTripId || driver.restHoursRemaining > 0) continue;
+      if (driver.isPlayer && !branch.managePlayerDriver) continue;
 
       const trailer = truck.trailerId ? state.trailers[truck.trailerId] : null;
       let dispatched = false;
@@ -482,6 +483,7 @@ function processMonthlyCostsAndSnapshot(state: GameState, closedYear: number, cl
     if (!driver.isPlayer && driver.monthlySalary > 0) {
       state.money -= driver.monthlySalary;
       state.stats.totalSalaryCost += driver.monthlySalary;
+      state.stats.expenseDriverSalary = (state.stats.expenseDriverSalary ?? 0) + driver.monthlySalary;
       state.currentMonthExpenses += driver.monthlySalary;
     }
   }
@@ -490,17 +492,21 @@ function processMonthlyCostsAndSnapshot(state: GameState, closedYear: number, cl
     const upkeep = GARAGE_LEVELS[branch.garageLevel].monthlyUpkeep;
     state.money -= upkeep;
     state.stats.totalUpkeepCost += upkeep;
+    state.stats.expenseGarageRent = (state.stats.expenseGarageRent ?? 0) + upkeep;
     state.currentMonthExpenses += upkeep;
     if (branch.managerId) {
-      state.money -= ECONOMY.branchManagerMonthlySalary;
-      state.stats.totalSalaryCost += ECONOMY.branchManagerMonthlySalary;
-      state.currentMonthExpenses += ECONOMY.branchManagerMonthlySalary;
+      const mSal = branch.managerSalary ?? ECONOMY.branchManagerMonthlySalary;
+      state.money -= mSal;
+      state.stats.totalSalaryCost += mSal;
+      state.stats.expenseManagerSalary = (state.stats.expenseManagerSalary ?? 0) + mSal;
+      state.currentMonthExpenses += mSal;
     }
   }
   const truckFixedTotal = Object.keys(state.trucks).length * ECONOMY.truckMonthlyFixedCost;
   if (truckFixedTotal > 0) {
     state.money -= truckFixedTotal;
     state.stats.totalUpkeepCost += truckFixedTotal;
+    state.stats.expenseGarageRent = (state.stats.expenseGarageRent ?? 0) + truckFixedTotal;
     state.currentMonthExpenses += truckFixedTotal;
   }
 
@@ -577,12 +583,18 @@ function advanceTrips(state: GameState, deltaHours: number): void {
   for (const trip of Object.values(state.activeTrips)) {
     const driver = state.drivers[trip.driverId];
 
-    // v1.2.0: Yükleme / boşaltma süresi beklemesi
+    const truckObj = trip.truckId ? state.trucks[trip.truckId] : undefined;
+    const homeBranch = truckObj ? state.branches[truckObj.homeBranchCityId] : undefined;
+    const mgrBonusType = homeBranch?.managerId ? homeBranch.managerBonusType : undefined;
+    const mgrBonusPct = homeBranch?.managerId ? (homeBranch.managerBonusPct ?? 0) : 0;
+
+    // v1.2.0: Yükleme / boşaltma süresi beklemesi (Müdür 'fast_loading' bonusu dahil)
     let remainingDelta = deltaHours;
     if (trip.loadingHoursRemaining > 0) {
-      const used = Math.min(trip.loadingHoursRemaining, remainingDelta);
-      trip.loadingHoursRemaining -= used;
-      remainingDelta -= used;
+      const loadRate = mgrBonusType === 'fast_loading' ? 1 + mgrBonusPct / 100 : 1;
+      const used = Math.min(trip.loadingHoursRemaining, remainingDelta * loadRate);
+      trip.loadingHoursRemaining = Math.max(0, trip.loadingHoursRemaining - used);
+      remainingDelta -= used / loadRate;
       if (remainingDelta <= 0.0001) continue;
     }
 
@@ -624,14 +636,22 @@ function advanceTrips(state: GameState, deltaHours: number): void {
       const truck = state.trucks[trip.truckId];
       if (truck) {
         truck.km += stepKm;
-        const fuelCost = stepKm * trip.fuelCostPerKm * seg.fuelMultiplier;
-        const maintCost = stepKm * trip.maintenanceCostPerKm;
+        const fuelSaveFactor = mgrBonusType === 'fuel_saver' ? Math.max(0.75, 1 - mgrBonusPct / 100) : 1;
+        const maintSaveFactor = mgrBonusType === 'maint_saver' ? Math.max(0.7, 1 - mgrBonusPct / 100) : 1;
+        const fuelCost = stepKm * trip.fuelCostPerKm * seg.fuelMultiplier * fuelSaveFactor;
+        const maintCost = stepKm * trip.maintenanceCostPerKm * maintSaveFactor;
         const tollCost = stepKm * seg.tollPerKm;
         state.money -= fuelCost + maintCost + tollCost;
         state.stats.totalFuelCost += fuelCost;
         state.stats.totalUpkeepCost += maintCost;
+        state.stats.expenseMaintenance = (state.stats.expenseMaintenance ?? 0) + maintCost;
         state.stats.totalTollCost += tollCost;
         state.currentMonthExpenses += fuelCost + maintCost + tollCost;
+        if (driver) {
+          driver.totalFuelCost = (driver.totalFuelCost ?? 0) + fuelCost;
+          driver.totalTollCost = (driver.totalTollCost ?? 0) + tollCost;
+          driver.totalDistanceKm = (driver.totalDistanceKm ?? 0) + stepKm;
+        }
       }
     }
 
@@ -685,17 +705,71 @@ function advanceTrips(state: GameState, deltaHours: number): void {
     }
 
     if (trip.reward > 0) {
-      state.money += trip.reward;
-      state.stats.totalRevenue += trip.reward;
-      state.currentMonthRevenue += trip.reward;
+      const truckObj = trip.truckId ? state.trucks[trip.truckId] : undefined;
+      const homeBranch = truckObj ? state.branches[truckObj.homeBranchCityId] : undefined;
+      const freightBoost =
+        homeBranch?.managerId && homeBranch.managerBonusType === 'freight_boost'
+          ? 1 + (homeBranch.managerBonusPct ?? 0) / 100
+          : 1;
+      const finalReward = Math.round(trip.reward * freightBoost);
+
+      state.money += finalReward;
+      state.stats.totalRevenue += finalReward;
+      state.currentMonthRevenue += finalReward;
       state.stats.completedJobs += 1;
       state.reputation += trip.kind === 'company_cargo' || trip.kind === 'tractor_only' ? 2 : 1;
       state.playerMarketScore += trip.kind === 'company_cargo' ? 2.5 : trip.kind === 'tractor_only' ? 1.8 : 0.8;
+
+      if (trip.contractId) {
+        state.stats.revenueContract = (state.stats.revenueContract ?? 0) + finalReward;
+      } else if (trip.tenderId) {
+        state.stats.revenueTender = (state.stats.revenueTender ?? 0) + finalReward;
+      } else if (trip.kind === 'company_cargo') {
+        state.stats.revenueSpot = (state.stats.revenueSpot ?? 0) + finalReward;
+      } else if (trip.kind === 'tractor_only') {
+        state.stats.revenueTractorOnly = (state.stats.revenueTractorOnly ?? 0) + finalReward;
+      } else if (trip.kind === 'freelance') {
+        state.stats.revenueFreelance = (state.stats.revenueFreelance ?? 0) + finalReward;
+      }
+
+      if (driver) {
+        driver.totalRevenue = (driver.totalRevenue ?? 0) + finalReward;
+        const earnedXp = Math.max(15, Math.round(trip.totalDistanceKm / 12));
+        driver.xp = (driver.xp ?? 0) + earnedXp;
+        while (driver.xp >= xpForNextDriverLevel(driver.level)) {
+          driver.xp -= xpForNextDriverLevel(driver.level);
+          driver.level += 1;
+        }
+        const recent = driver.recentTrips ?? [];
+        recent.unshift({
+          originCityId: trip.originCityId,
+          destCityId: trip.destCityId,
+          cargoName: trip.cargoName,
+          distanceKm: Math.round(trip.totalDistanceKm),
+          revenue: finalReward,
+          day: state.calendar.day,
+          month: state.calendar.month,
+          year: state.calendar.year,
+        });
+        if (recent.length > 8) recent.length = 8;
+        driver.recentTrips = recent;
+      }
+
+      if (homeBranch?.managerId) {
+        homeBranch.managerLevel = homeBranch.managerLevel ?? 1;
+        homeBranch.managerXp = (homeBranch.managerXp ?? 0) + Math.max(12, Math.round(trip.totalDistanceKm / 18));
+        while (homeBranch.managerXp >= xpForNextManagerLevel(homeBranch.managerLevel)) {
+          homeBranch.managerXp -= xpForNextManagerLevel(homeBranch.managerLevel);
+          homeBranch.managerLevel += 1;
+          homeBranch.managerBonusPct = (homeBranch.managerBonusPct ?? 4) + 1;
+        }
+      }
 
       // v1.2.0: İşçi şoföre mesafeye oranlı sefer primi (2.000 - 4.000 ₺)
       if (trip.driverBonus > 0 && driver && !driver.isPlayer) {
         state.money -= trip.driverBonus;
         state.stats.totalSalaryCost += trip.driverBonus;
+        state.stats.expenseDriverSalary = (state.stats.expenseDriverSalary ?? 0) + trip.driverBonus;
         state.currentMonthExpenses += trip.driverBonus;
       }
     }

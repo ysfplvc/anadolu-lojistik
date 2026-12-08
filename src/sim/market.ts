@@ -1,9 +1,40 @@
 import { CITIES, CITY_MAP } from '../data/cities';
-import { BORDER_CARGO_NAMES, CARGO_NAMES, CONTRACT_CLIENTS, ECONOMY, SEASON_MULTIPLIERS } from '../data/economy';
+import { MANAGER_NAMES } from '../data/competition';
+import { BORDER_CARGO_NAMES, CARGO_NAMES, CONTRACT_CLIENTS, DRIVER_NAMES, ECONOMY, SEASON_MULTIPLIERS } from '../data/economy';
 import { TRAILER_MODEL_MAP } from '../data/fleet';
 import { nextRandom, pickOne, randomInt } from './rng';
 import { findRoute } from './routing';
-import type { ContractOffer, GameState, SpotJob } from './types';
+import type {
+  ContractOffer,
+  DriverCandidate,
+  DriverCert,
+  GameState,
+  ManagerBonusType,
+  ManagerCandidate,
+  SpotJob,
+} from './types';
+
+export const MANAGER_BONUS_LABELS: Record<ManagerBonusType, string> = {
+  fuel_saver: 'Yakıt Tasarrufu',
+  freight_boost: 'Navlun Primi',
+  maint_saver: 'Bakım İndirimi',
+  fast_loading: 'Hızlı Yükleme',
+};
+
+export const CERT_REQUIRED_LEVEL: Record<DriverCert, number> = {
+  eco: 1,
+  reefer: 2,
+  adr: 3,
+  heavy: 4,
+};
+
+export function xpForNextDriverLevel(level: number): number {
+  return Math.max(100, level * 150);
+}
+
+export function xpForNextManagerLevel(level: number): number {
+  return Math.max(150, level * 200);
+}
 
 function nextId(state: GameState, prefix: string): string {
   state.nextEntitySeq += 1;
@@ -135,6 +166,57 @@ export function generateContractOffer(state: GameState): ContractOffer | null {
   return offer;
 }
 
+export function refreshDriverMarket(state: GameState): void {
+  const cities = CITIES.filter((c) => !c.isJunction);
+  const tiers: Array<{ minLvl: number; maxLvl: number; salaryBase: number; hireBase: number; certs: DriverCert[][] }> = [
+    { minLvl: 1, maxLvl: 1, salaryBase: 34000, hireBase: 0, certs: [[], ['eco']] },
+    { minLvl: 1, maxLvl: 2, salaryBase: 38000, hireBase: 10000, certs: [['eco'], ['reefer']] },
+    { minLvl: 2, maxLvl: 3, salaryBase: 45000, hireBase: 28000, certs: [['eco', 'reefer'], ['reefer', 'adr']] },
+    { minLvl: 3, maxLvl: 4, salaryBase: 52000, hireBase: 45000, certs: [['eco', 'adr'], ['reefer', 'adr']] },
+    { minLvl: 4, maxLvl: 5, salaryBase: 61000, hireBase: 72000, certs: [['eco', 'reefer', 'adr'], ['eco', 'heavy']] },
+    { minLvl: 5, maxLvl: 6, salaryBase: 70000, hireBase: 98000, certs: [['eco', 'reefer', 'adr', 'heavy'], ['adr', 'heavy']] },
+  ];
+
+  const list: DriverCandidate[] = [];
+  for (const t of tiers) {
+    const level = randomInt(state, t.minLvl, t.maxLvl);
+    const certs = [...pickOne(state, t.certs)];
+    const city = pickOne(state, cities);
+    const salaryJitter = randomInt(state, -1500, 2500);
+    list.push({
+      id: nextId(state, 'dcnd'),
+      name: pickOne(state, DRIVER_NAMES),
+      cityId: city.id,
+      level,
+      xp: level > 1 ? randomInt(state, 20, 90) : 0,
+      certifications: certs,
+      monthlySalary: Math.max(30000, t.salaryBase + (level - t.minLvl) * 2500 + salaryJitter),
+      hireFee: t.hireBase,
+    });
+  }
+  state.driverMarket = list;
+}
+
+export function refreshManagerMarket(state: GameState): void {
+  const bonusTypes: ManagerBonusType[] = ['fuel_saver', 'freight_boost', 'maint_saver', 'fast_loading'];
+  const list: ManagerCandidate[] = [];
+  for (let i = 0; i < 4; i++) {
+    const level = i === 0 ? 1 : i === 1 ? randomInt(state, 1, 2) : i === 2 ? randomInt(state, 2, 3) : randomInt(state, 3, 4);
+    const bonusType = bonusTypes[(i + randomInt(state, 0, 3)) % bonusTypes.length];
+    const bonusPct = 3 + level * 2 + randomInt(state, 0, 2);
+    list.push({
+      id: nextId(state, 'mcnd'),
+      name: pickOne(state, MANAGER_NAMES),
+      level,
+      bonusType,
+      bonusPct,
+      monthlySalary: 32000 + level * 7500 + randomInt(state, 0, 3000),
+      hireFee: level === 1 ? 35000 : 35000 + (level - 1) * 24000,
+    });
+  }
+  state.managerMarket = list;
+}
+
 export function refreshMarket(state: GameState): void {
   const now = state.calendar.totalHours;
   for (const [id, job] of Object.entries(state.marketJobs)) {
@@ -186,5 +268,12 @@ export function refreshMarket(state: GameState): void {
   while (offerCount < effectiveMaxContracts && cGuard < 20) {
     cGuard += 1;
     if (generateContractOffer(state)) offerCount += 1;
+  }
+
+  if (!state.driverMarket || state.driverMarket.length === 0) {
+    refreshDriverMarket(state);
+  }
+  if (!state.managerMarket || state.managerMarket.length === 0) {
+    refreshManagerMarket(state);
   }
 }

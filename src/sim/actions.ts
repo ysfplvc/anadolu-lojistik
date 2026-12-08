@@ -15,6 +15,7 @@ import { TRAILER_MODEL_MAP, TRUCK_MODEL_MAP } from '../data/fleet';
 import { pushNotification } from './analytics';
 import { nextRandom, pickOne } from './rng';
 import { findRoute } from './routing';
+import { CERT_REQUIRED_LEVEL, refreshDriverMarket, refreshManagerMarket } from './market';
 import type {
   ActionResult,
   ActiveTrip,
@@ -26,6 +27,19 @@ import type {
   RoutePreference,
   TrailerType,
 } from './types';
+
+const DRIVER_COLORS = [
+  '#f97316',
+  '#0ea5e9',
+  '#10b981',
+  '#a855f7',
+  '#ef4444',
+  '#eab308',
+  '#ec4899',
+  '#14b8a6',
+  '#6366f1',
+  '#84cc16',
+];
 
 function nextId(state: GameState, prefix: string): string {
   state.nextEntitySeq += 1;
@@ -235,49 +249,84 @@ export function buyTrailer(
   return { ok: true, createdId: id };
 }
 
-export function hireDriver(state: GameState, cityId: string): ActionResult {
+export function hireDriver(state: GameState, cityId: string, candidateId?: string): ActionResult {
   if (!state.branches[cityId]) return { ok: false, error: 'no_branch_in_city' };
-  if (state.money < ECONOMY.hiredDriverSignOnFee) return { ok: false, error: 'insufficient_funds' };
 
-  state.money -= ECONOMY.hiredDriverSignOnFee;
+  const cand = candidateId
+    ? (state.driverMarket ?? []).find((c) => c.id === candidateId)
+    : undefined;
+  const hireFee = cand ? cand.hireFee : ECONOMY.hiredDriverSignOnFee;
+  if (state.money < hireFee) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= hireFee;
+  if (hireFee > 0) {
+    state.stats.totalUpkeepCost += hireFee;
+    state.stats.expenseTrainingAndFees = (state.stats.expenseTrainingAndFees ?? 0) + hireFee;
+    state.currentMonthExpenses += hireFee;
+  }
+
   const id = nextId(state, 'drv');
-  const starterCerts: DriverCert[] = nextRandom(state) < 0.35 ? ['reefer'] : [];
+  const starterCerts: DriverCert[] = cand
+    ? [...cand.certifications]
+    : nextRandom(state) < 0.35
+      ? ['reefer']
+      : [];
+  const driverIdx = Object.keys(state.drivers).length;
   state.drivers[id] = {
     id,
-    name: pickOne(state, DRIVER_NAMES),
+    name: cand ? cand.name : pickOne(state, DRIVER_NAMES),
     cityId,
     assignedTruckId: null,
     activeTripId: null,
-    monthlySalary: ECONOMY.hiredDriverBaseSalary,
-    level: 1,
+    monthlySalary: cand ? cand.monthlySalary : ECONOMY.hiredDriverBaseSalary,
+    level: cand ? cand.level : 1,
+    xp: cand ? cand.xp : 0,
+    color: DRIVER_COLORS[driverIdx % DRIVER_COLORS.length],
     completedJobs: 0,
+    totalDistanceKm: 0,
+    totalRevenue: 0,
+    totalFuelCost: 0,
+    totalTollCost: 0,
+    recentTrips: [],
     isPlayer: false,
     driveHoursSinceRest: 0,
     restHoursRemaining: 0,
     certifications: starterCerts,
   };
+
+  if (cand && state.driverMarket) {
+    state.driverMarket = state.driverMarket.filter((c) => c.id !== cand.id);
+    if (state.driverMarket.length === 0) refreshDriverMarket(state);
+  }
   return { ok: true, createdId: id };
 }
 
 /**
  * Şoföre uzmanlık belgesi eğitimi verir (ADR, Frigo, Ağır Nakliye, Ekonomik Sürüş).
+ * Şoför gereken deneyim seviyesine ulaştıysa belge ücretsiz açılır.
  */
 export function trainDriver(state: GameState, driverId: string, cert: DriverCert): ActionResult {
   const driver = state.drivers[driverId];
   const certDef = DRIVER_CERT_MAP[cert];
   if (!driver || !certDef) return { ok: false, error: 'entity_not_found' };
   if (driver.certifications.includes(cert)) return { ok: false, error: 'already_certified' };
-  if (state.money < certDef.trainingCost) return { ok: false, error: 'insufficient_funds' };
 
-  state.money -= certDef.trainingCost;
-  state.stats.totalUpkeepCost += certDef.trainingCost;
-  state.currentMonthExpenses += certDef.trainingCost;
+  const unlockedByExp = driver.level >= (CERT_REQUIRED_LEVEL[cert] ?? 99);
+  const cost = unlockedByExp ? 0 : certDef.trainingCost;
+  if (state.money < cost) return { ok: false, error: 'insufficient_funds' };
+
+  if (cost > 0) {
+    state.money -= cost;
+    state.stats.totalUpkeepCost += cost;
+    state.stats.expenseTrainingAndFees = (state.stats.expenseTrainingAndFees ?? 0) + cost;
+    state.currentMonthExpenses += cost;
+  }
   driver.certifications.push(cert);
   pushNotification(
     state,
     'info',
     'Şoför Belgesi Alındı',
-    `${driver.name} artık ${certDef.name} belgesine sahip.`
+    `${driver.name} ${unlockedByExp ? 'deneyimi sayesinde ' : ''}${certDef.name} belgesini aldı.`
   );
   return { ok: true };
 }
@@ -813,30 +862,58 @@ export function repayLoanEarly(state: GameState, loanId: string): ActionResult {
 /**
  * M6: Seviye 2+ şubeye Şube Müdürü atama (otomatik filo yönetimi).
  */
-export function hireBranchManager(state: GameState, cityId: string): ActionResult {
+export function hireBranchManager(state: GameState, cityId: string, candidateId?: string): ActionResult {
   const branch = state.branches[cityId];
   if (!branch) return { ok: false, error: 'no_branch_in_city' };
   if (branch.garageLevel < 2) return { ok: false, error: 'requires_garage_level_2' };
   if (branch.managerId) return { ok: false, error: 'manager_already_hired' };
-  if (state.money < ECONOMY.branchManagerSignOnFee) return { ok: false, error: 'insufficient_funds' };
 
-  state.money -= ECONOMY.branchManagerSignOnFee;
-  state.stats.totalUpkeepCost += ECONOMY.branchManagerSignOnFee;
-  state.currentMonthExpenses += ECONOMY.branchManagerSignOnFee;
+  const cand = candidateId
+    ? (state.managerMarket ?? []).find((c) => c.id === candidateId)
+    : undefined;
+  const hireFee = cand ? cand.hireFee : ECONOMY.branchManagerSignOnFee;
+  if (state.money < hireFee) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= hireFee;
+  state.stats.totalUpkeepCost += hireFee;
+  state.stats.expenseTrainingAndFees = (state.stats.expenseTrainingAndFees ?? 0) + hireFee;
+  state.currentMonthExpenses += hireFee;
 
   const id = nextId(state, 'mgr');
-  const name = pickOne(state, MANAGER_NAMES);
+  const name = cand ? cand.name : pickOne(state, MANAGER_NAMES);
   branch.managerId = id;
   branch.managerName = name;
   branch.managerMode = 'contracts_first';
+  branch.managerLevel = cand ? cand.level : 1;
+  branch.managerXp = 0;
+  branch.managerBonusType = cand ? cand.bonusType : 'freight_boost';
+  branch.managerBonusPct = cand ? cand.bonusPct : 5;
+  branch.managerSalary = cand ? cand.monthlySalary : ECONOMY.branchManagerMonthlySalary;
+  branch.managePlayerDriver = false;
+
+  if (cand && state.managerMarket) {
+    state.managerMarket = state.managerMarket.filter((c) => c.id !== cand.id);
+    if (state.managerMarket.length === 0) refreshManagerMarket(state);
+  }
 
   pushNotification(
     state,
     'info',
     'Şube Müdürü Atandı',
-    `${CITY_MAP[cityId]?.name ?? cityId} şubesine ${name} atandı. Bu şubeye bağlı araçlar artık otomatik yönetiliyor.`
+    `${CITY_MAP[cityId]?.name ?? cityId} şubesine ${name} (Sv.${branch.managerLevel}) atandı.`
   );
   return { ok: true, createdId: id };
+}
+
+export function setBranchManagePlayerDriver(
+  state: GameState,
+  cityId: string,
+  enabled: boolean
+): ActionResult {
+  const branch = state.branches[cityId];
+  if (!branch || !branch.managerId) return { ok: false, error: 'no_manager' };
+  branch.managePlayerDriver = enabled;
+  return { ok: true };
 }
 
 export function setBranchManagerMode(
