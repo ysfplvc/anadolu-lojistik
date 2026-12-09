@@ -33,8 +33,10 @@ import {
   acceptContract,
   assignDriver,
   attachTrailer,
+  buildBranchWorkshop,
   buyTrailer,
   buyTruck,
+  computeRepairCost,
   detachTrailer,
   dispatchCargoJob,
   dispatchContractTrip,
@@ -43,17 +45,25 @@ import {
   dispatchTractorOnlyJob,
   enterTender,
   fireBranchManager,
+  fireBranchMechanic,
+  fireDriver,
   foundCompany,
   getBranchCapacity,
   getBranchTruckCount,
   hireBranchManager,
+  hireBranchMechanic,
   hireDriver,
   openBranch,
   payOverdueLoanInstallment,
+  repairTrailer,
+  repairTruck,
   repayLoanEarly,
+  sellBranch,
+  setBranchMaintenancePreference,
   setBranchManagerMode,
   setBranchManagePlayerDriver,
   setBranchRoutePreference,
+  setGlobalMaintenancePreference,
   startFreelanceJob,
   takeLoan,
   trainDriver,
@@ -64,20 +74,23 @@ import {
 import { computeForecast, computeLiveAlerts, computeMarketShare } from '../sim/analytics';
 import { createInitialState, getTripSegmentState, runBranchManagers, stepSimulation } from '../sim/engine';
 import {
-  CERT_REQUIRED_LEVEL,
   MANAGER_BONUS_LABELS,
   refreshDriverMarket,
   refreshManagerMarket,
+  refreshMechanicMarket,
   xpForNextDriverLevel,
   xpForNextManagerLevel,
 } from '../sim/market';
 import { findRoute } from '../sim/routing';
 import type {
   ActiveTrip,
+  AutoSaveFrequency,
   DriverCert,
+  GameMode,
   GameState,
   GarageLevel,
   LoanPackageId,
+  MaintenancePreference,
   ManagerMode,
   RoutePreference,
   SpeedMultiplier,
@@ -88,7 +101,7 @@ import { sound } from './sound';
 
 type NavSection = 'map' | 'jobs' | 'fleet' | 'company' | 'menu';
 type JobsSubTab = 'spot' | 'contracts' | 'tenders';
-type FleetSubTab = 'trips' | 'trucks' | 'trailers' | 'drivers' | 'shop';
+type FleetSubTab = 'trips' | 'drivers' | 'trucks' | 'trailers' | 'service' | 'shop';
 type CompanySubTab = 'branches' | 'overview' | 'bank' | 'market';
 type MenuSubTab = 'profile' | 'alerts' | 'saves' | 'achievements' | 'settings';
 type JobFilterMode = 'all' | 'freelance' | 'tractor_only' | 'full_fleet';
@@ -106,13 +119,14 @@ export function mountModernApp(root: HTMLElement): void {
   let companySubTab: CompanySubTab = 'branches';
   let menuSubTab: MenuSubTab = 'profile';
   let jobFilter: JobFilterMode = 'all';
+  let trailerFilter: TrailerType | 'all' = 'all';
   let jobSortKey: JobSortKey = 'reward';
   let jobSortDir: SortDir = 'desc';
   let selectedCityId: string = state.drivers['player'].cityId;
   let deliveryBranchId = '';
   let lastNonZeroSpeed: SpeedMultiplier = 1;
   let saveSlots: SaveSlotMeta[] = [];
-  let lastAutoSaveWeek = 0;
+  let lastAutoSaveMarker = 0;
   let autoSaveIndex = 0;
   let isPointerDownInSheet = false;
   let playerFocusedOnce = false;
@@ -445,12 +459,9 @@ export function mountModernApp(root: HTMLElement): void {
       const branch = state.branches[cityId];
       const jobsCount = Object.values(state.marketJobs).filter((j) => j.originCityId === cityId).length;
       const idleTrucks = Object.values(state.trucks).filter((t) => t.cityId === cityId && !t.activeTripId).length;
-      const player = state.drivers['player'];
-      const canBusHere = !player.activeTripId && !player.assignedTruckId && player.cityId !== cityId;
-      const busRoute = canBusHere ? findRoute(player.cityId, cityId) : null;
-      const busCost = busRoute
-        ? Math.round(ECONOMY.driverTransferCostBase + busRoute.totalDistanceKm * ECONOMY.driverTransferCostPerKm)
-        : 0;
+      const freeBusDrivers = Object.values(state.drivers).filter(
+        (d) => !d.activeTripId && !d.assignedTruckId && d.cityId !== cityId
+      );
       const readyAwayTrucks = Object.values(state.trucks).filter(
         (t) => !t.activeTripId && Boolean(t.driverId) && t.cityId !== cityId
       );
@@ -474,15 +485,18 @@ export function mountModernApp(root: HTMLElement): void {
         <div class="context-actions">
           <button class="btn primary" data-ctx-jobs="${cityId}">📦 Yükleri Gör (${jobsCount})</button>
           ${
-            canBusHere && busRoute
-              ? `<button class="btn" data-ctx-bus="${cityId}" ${state.money < busCost ? 'disabled' : ''}>🚌 Git (${busCost.toLocaleString('tr-TR')} ₺)</button>`
-              : state.companyName && !branch
-                ? `<button class="btn" data-ctx-branch="${cityId}" ${state.money < ECONOMY.branchOpenCost ? 'disabled' : ''}>🏢 Şube Aç</button>`
-                : ''
+            freeBusDrivers.length > 0
+              ? `<button class="btn" data-ctx-bus-pick="${cityId}">🚌 Otobüs ile Git</button>`
+              : ''
           }
           ${
             readyAwayTrucks.length > 0
               ? `<button class="btn" data-ctx-send-driver="${cityId}">🚛 Şoför Gönder</button>`
+              : ''
+          }
+          ${
+            state.companyName && !branch
+              ? `<button class="btn" data-ctx-branch="${cityId}" ${state.money < ECONOMY.branchOpenCost ? 'disabled' : ''}>🏢 Şube Aç</button>`
               : ''
           }
         </div>
@@ -851,7 +865,7 @@ export function mountModernApp(root: HTMLElement): void {
   function renderHud(): void {
     const c = state.calendar;
     const dateStr = `${String(c.day).padStart(2, '0')}.${String(c.month).padStart(2, '0')}.${c.year} • ${String(Math.floor(c.hour)).padStart(2, '0')}:00`;
-    hudCompany.textContent = `${state.gameMode === 'test' ? '🧪 ' : ''}${state.companyName ?? 'Serbest Şoför'}`;
+    hudCompany.textContent = `${state.gameMode === 'test' ? '🧪 ' : state.gameMode === 'realistic' ? '🧭 ' : ''}${state.companyName ?? 'Serbest Şoför'}`;
     hudDate.textContent = dateStr;
 
     const alerts = computeLiveAlerts(state);
@@ -963,6 +977,18 @@ export function mountModernApp(root: HTMLElement): void {
         <button class="btn ${jobsSubTab === 'tenders' ? 'primary' : ''}" data-jobs-sub="tenders">🏛️ İhale (${Object.keys(state.activeTenders).length})</button>
       </div>
     `;
+    const trailerFilterBar = `
+      <div class="card" style="padding:8px 10px;">
+        <div class="filter-row">
+          <span class="muted" style="font-size:11.5px;align-self:center;">Dorse:</span>
+          <button class="filter-btn ${trailerFilter === 'all' ? 'active' : ''}" data-trailer-filter="all">Tümü</button>
+          ${TRAILER_MODELS.map(
+            (m) =>
+              `<button class="filter-btn ${trailerFilter === m.type ? 'active' : ''}" data-trailer-filter="${m.type}">${m.name.split(' ')[0]}</button>`
+          ).join('')}
+        </div>
+      </div>
+    `;
 
     if (jobsSubTab === 'tenders') {
       if (!state.companyName) {
@@ -971,6 +997,7 @@ export function mountModernApp(root: HTMLElement): void {
 
       const activeTendersHtml =
         Object.values(state.activeTenders)
+          .filter((tnd) => trailerFilter === 'all' || tnd.trailerType === trailerFilter)
           .map((tnd) => {
             const daysLeft = Math.max(0, Math.ceil((tnd.deadlineTotalHours - state.calendar.totalHours) / 24));
             const reqCert = TRAILER_REQUIRED_CERT[tnd.trailerType];
@@ -1001,7 +1028,7 @@ export function mountModernApp(root: HTMLElement): void {
           .join('') || '<p class="muted">Aktif büyük ihalen yok.</p>';
 
       const truckCount = Object.keys(state.trucks).length;
-      const templatesHtml = TENDER_TEMPLATES.map((tpl) => {
+      const templatesHtml = TENDER_TEMPLATES.filter((tpl) => trailerFilter === 'all' || tpl.trailerType === trailerFilter).map((tpl) => {
         const done = state.completedTenderTemplateIds.includes(tpl.id);
         const active = Object.values(state.activeTenders).some((x) => x.templateId === tpl.id);
         const reqCert = TRAILER_REQUIRED_CERT[tpl.trailerType];
@@ -1030,7 +1057,7 @@ export function mountModernApp(root: HTMLElement): void {
         `;
       }).join('');
 
-      return `${subNav}<strong class="card-title">Aktif İhaleler (${Object.keys(state.activeTenders).length}/${ECONOMY.maxActiveTenders})</strong>${activeTendersHtml}<strong class="card-title">Büyük Devlet & Sanayi İhaleleri</strong>${templatesHtml}`;
+      return `${subNav}${trailerFilterBar}<strong class="card-title">Aktif İhaleler (${Object.keys(state.activeTenders).length}/${ECONOMY.maxActiveTenders})</strong>${activeTendersHtml}<strong class="card-title">Büyük Devlet & Sanayi İhaleleri</strong>${templatesHtml}`;
     }
 
     if (jobsSubTab === 'contracts') {
@@ -1040,6 +1067,7 @@ export function mountModernApp(root: HTMLElement): void {
 
       const activeList =
         Object.values(state.activeContracts)
+          .filter((cnt) => trailerFilter === 'all' || cnt.trailerType === trailerFilter)
           .map((cnt) => {
             const daysLeft = Math.max(0, Math.ceil((cnt.deadlineTotalHours - state.calendar.totalHours) / 24));
             const reqCert = TRAILER_REQUIRED_CERT[cnt.trailerType];
@@ -1072,6 +1100,7 @@ export function mountModernApp(root: HTMLElement): void {
           .join('') || '<p class="muted">Aktif kontratın yok.</p>';
 
       const offersList = Object.values(state.contractOffers)
+        .filter((off) => trailerFilter === 'all' || off.trailerType === trailerFilter)
         .map((off) => {
           const reqCert = TRAILER_REQUIRED_CERT[off.trailerType];
           const locked = state.reputation < off.minReputation || Object.keys(state.activeContracts).length >= ECONOMY.maxActiveContracts;
@@ -1096,7 +1125,7 @@ export function mountModernApp(root: HTMLElement): void {
         })
         .join('');
 
-      return `${subNav}<strong class="card-title">Aktif Kontratlar (${Object.keys(state.activeContracts).length}/${ECONOMY.maxActiveContracts})</strong>${activeList}<strong class="card-title">Yeni Teklifler</strong>${offersList}`;
+      return `${subNav}${trailerFilterBar}<strong class="card-title">Aktif Kontratlar (${Object.keys(state.activeContracts).length}/${ECONOMY.maxActiveContracts})</strong>${activeList}<strong class="card-title">Yeni Teklifler</strong>${offersList}`;
     }
 
     const player = state.drivers['player'];
@@ -1140,7 +1169,7 @@ export function mountModernApp(root: HTMLElement): void {
     };
 
     const jobsHere = Object.values(state.marketJobs)
-      .filter((j) => j.originCityId === selectedCityId)
+      .filter((j) => j.originCityId === selectedCityId && (trailerFilter === 'all' || j.trailerType === trailerFilter))
       .sort((a, b) => {
         const mul = jobSortDir === 'desc' ? -1 : 1;
         if (jobSortKey === 'distance') return (a.distanceKm - b.distanceKm) * mul;
@@ -1208,7 +1237,12 @@ export function mountModernApp(root: HTMLElement): void {
               }
 
               const weightTons = estimateCargoWeightTons(j.trailerType, j.cargoName, j.distanceKm);
-              const estGameHours = Math.max(1, Math.ceil(j.distanceKm / 78));
+              const estGameHours = Math.max(1, Math.ceil(j.distanceKm / 76));
+              const refTruck = matchingFullTruck ?? matchingTractorTruck ?? Object.values(state.trucks)[0];
+              const refModel = refTruck ? TRUCK_MODEL_MAP[refTruck.modelId] : TRUCK_MODELS[1];
+              const fuelPer100 = refModel?.fuelPer100Km ?? 32;
+              const estFuelFullFleet = Math.round((j.distanceKm * (fuelPer100 / 100)) * state.fuelPricePerLiter);
+              const estFuelTractorOnly = Math.round(estFuelFullFleet * 0.94);
 
               return `
                 <div class="card">
@@ -1217,8 +1251,12 @@ export function mountModernApp(root: HTMLElement): void {
                     <strong style="color:var(--accent); font-size:14px;">${shownReward.toLocaleString('tr-TR')} ₺</strong>
                   </div>
                   <div class="row">
-                    <span class="muted">${j.cargoName} • ${weightTons}t • ${j.distanceKm} km (~${estGameHours}s • ${ratePerKm} ₺/km)</span>
+                    <span class="muted"><strong>${j.cargoName}</strong> • ${weightTons} ton</span>
                     <span class="badge">${j.isBorderCargo ? '🛂 Sınır • ' : ''}${trlName}${reqCert ? ` (${DRIVER_CERT_MAP[reqCert].shortLabel})` : ''}</span>
+                  </div>
+                  <div class="muted" style="font-size:12px;">
+                    Mesafe: <strong>${j.distanceKm} km</strong> • Süre: <strong>~${estGameHours}s</strong> • Oran: <strong>${ratePerKm} ₺/km</strong><br/>
+                    Yakıt (Çekici): ~${estFuelTractorOnly.toLocaleString('tr-TR')} ₺ • Yakıt (Tam Filo): ~${estFuelFullFleet.toLocaleString('tr-TR')} ₺
                   </div>
                   ${actionBtn}
                 </div>
@@ -1234,6 +1272,7 @@ export function mountModernApp(root: HTMLElement): void {
         <button class="btn" style="min-height:36px; padding:4px 10px;" data-focus-player="1">👤 Konumuma Git</button>
       </div>
       ${playerBusCard}
+      ${trailerFilterBar}
       ${controlsHtml}
       ${jobsHtml}
     `;
@@ -1244,9 +1283,10 @@ export function mountModernApp(root: HTMLElement): void {
     const subNav = `
       <div class="subtabs-scroll">
         <button class="btn ${fleetSubTab === 'trips' ? 'primary' : ''}" data-fleet-sub="trips">🛣️ Seferler (${activeTripsCount})</button>
+        <button class="btn ${fleetSubTab === 'drivers' ? 'primary' : ''}" data-fleet-sub="drivers">👷 Şoförler (${Object.keys(state.drivers).length})</button>
         <button class="btn ${fleetSubTab === 'trucks' ? 'primary' : ''}" data-fleet-sub="trucks">🚛 Çekiciler (${Object.keys(state.trucks).length})</button>
         <button class="btn ${fleetSubTab === 'trailers' ? 'primary' : ''}" data-fleet-sub="trailers">📦 Dorseler (${Object.keys(state.trailers).length})</button>
-        <button class="btn ${fleetSubTab === 'drivers' ? 'primary' : ''}" data-fleet-sub="drivers">👷 Şoförler (${Object.keys(state.drivers).length})</button>
+        <button class="btn ${fleetSubTab === 'service' ? 'primary' : ''}" data-fleet-sub="service">🔧 Servis & Bakım</button>
         <button class="btn ${fleetSubTab === 'shop' ? 'primary' : ''}" data-fleet-sub="shop">🏪 Galeri</button>
       </div>
     `;
@@ -1323,21 +1363,29 @@ export function mountModernApp(root: HTMLElement): void {
             const freeDrivers = driversList.filter((d) => !d.assignedTruckId && !d.activeTripId && d.cityId === trk.cityId);
             const busy = Boolean(trk.activeTripId);
 
+            const cond = Math.round(trk.condition);
+            const condColor = cond < 50 ? 'var(--danger)' : cond < 75 ? '#f59e0b' : 'var(--success)';
+            const attachedTrl = trk.trailerId ? state.trailers[trk.trailerId] : null;
             return `
               <div class="card">
                 <div class="row">
-                  <strong class="card-title">${model.name}</strong>
+                  <strong class="card-title">#${trk.fleetNumber ?? 1} ${model.name}</strong>
                   <span class="badge ${busy ? 'ok' : ''}">${busy ? 'Yolda' : city}</span>
                 </div>
+                <div class="row" style="font-size:12px;">
+                  <span>Kondisyon: <strong style="color:${condColor};">%${cond}</strong></span>
+                  <span class="muted">${model.hp} HP • ${Math.round(trk.km).toLocaleString('tr-TR')} km</span>
+                </div>
+                <div class="progress-track" style="height:5px;"><div class="progress-fill" style="width:${cond}%;background:${condColor};"></div></div>
                 <div class="muted">
-                  Dorse: ${trk.trailerId ? TRAILER_MODEL_MAP[state.trailers[trk.trailerId].type].name : 'Yok (Dorsesiz)'} •
+                  Dorse: ${attachedTrl ? `#${attachedTrl.fleetNumber ?? 1} ${TRAILER_MODEL_MAP[attachedTrl.type].name}` : 'Yok (Dorsesiz)'} •
                   Şoför: ${trk.driverId ? state.drivers[trk.driverId].name : 'Yok'}<br/>
-                  Merkez: ${homeCity} • ${Math.round(trk.km).toLocaleString('tr-TR')} km
+                  Merkez: ${homeCity}
                 </div>
                 ${
                   !busy && !trk.trailerId && freeTrailers.length > 0
                     ? `<div class="row"><select class="select" id="sel-trailer-${trk.id}">${freeTrailers
-                        .map((tr) => `<option value="${tr.id}">${TRAILER_MODEL_MAP[tr.type].name}</option>`)
+                        .map((tr) => `<option value="${tr.id}">#${tr.fleetNumber ?? 1} ${TRAILER_MODEL_MAP[tr.type].name}</option>`)
                         .join('')}</select><button class="btn" data-attach-select-truck="${trk.id}">Bağla</button></div>`
                     : ''
                 }
@@ -1368,14 +1416,21 @@ export function mountModernApp(root: HTMLElement): void {
             const tm = TRAILER_MODEL_MAP[tr.type];
             const tCity = CITY_MAP[tr.cityId]?.name ?? tr.cityId;
             const attached = tr.attachedTruckId ? state.trucks[tr.attachedTruckId] : null;
+            const cond = Math.round(tr.condition ?? 100);
+            const condColor = cond < 50 ? 'var(--danger)' : cond < 75 ? '#f59e0b' : 'var(--success)';
             return `
               <div class="card">
                 <div class="row">
-                  <strong class="card-title">${tm.name}</strong>
+                  <strong class="card-title">#${tr.fleetNumber ?? 1} ${tm.name}</strong>
                   <span class="badge">${tCity}</span>
                 </div>
+                <div class="row" style="font-size:12px;">
+                  <span>Kondisyon: <strong style="color:${condColor};">%${cond}</strong></span>
+                  <span class="muted">Çarpan: x${tm.rateMultiplier}</span>
+                </div>
+                <div class="progress-track" style="height:5px;"><div class="progress-fill" style="width:${cond}%;background:${condColor};"></div></div>
                 <div class="muted">
-                  ${attached ? `Bağlı: ${TRUCK_MODEL_MAP[attached.modelId]?.name ?? attached.modelId}` : 'Boşta'} • Çarpan: x${tm.rateMultiplier}
+                  ${attached ? `Bağlı: #${attached.fleetNumber ?? 1} ${TRUCK_MODEL_MAP[attached.modelId]?.name ?? attached.modelId}` : 'Boşta'}
                 </div>
               </div>
             `;
@@ -1384,15 +1439,139 @@ export function mountModernApp(root: HTMLElement): void {
       return `${subNav}${trailersHtml}`;
     }
 
+    if (fleetSubTab === 'service') {
+      const gPref = state.maintenancePreference ?? 'auto_drop_city';
+      const prefCard = `
+        <div class="card">
+          <strong class="card-title">🔧 Genel Servis & Bakım Tercihi</strong>
+          <div class="muted" style="font-size:12px;">Dış serviste 100 birim olan bakım, kendi tamirhanemizde <strong>20 birim (%80 indirim)</strong> + Makine Ustası yetenek indirimiyle yapılır.</div>
+          <div class="filter-row">
+            <button class="filter-btn ${gPref === 'auto_drop_city' ? 'active' : ''}" data-global-maint-pref="auto_drop_city">🏙️ Yük Bırakılan Şehirde Oto Tamir</button>
+            <button class="filter-btn ${gPref === 'own_workshop' ? 'active' : ''}" data-global-maint-pref="own_workshop">🏗️ Tamirhaneli Şubede Bakım</button>
+          </div>
+        </div>
+      `;
+
+      const workshopBranchesHtml = Object.values(state.branches)
+        .filter((b) => b.garageLevel >= 3)
+        .map((b) => {
+          const bName = CITY_MAP[b.cityId]?.name ?? b.cityId;
+          if (!b.hasWorkshop) {
+            return `
+              <div class="card">
+                <div class="row">
+                  <strong class="card-title">🏗️ ${bName} Tamirhanesi</strong>
+                  <span class="badge">Sv.3 Hazır</span>
+                </div>
+                <div class="muted">Özel tamirhane kurarak bakım maliyetlerini 100 birimden 20 birime düşürebilir ve Makine Ustası çalıştırabilirsin.</div>
+                <button class="btn primary" data-build-workshop="${b.cityId}" ${state.money < ECONOMY.workshopBuildCost ? 'disabled' : ''}>🏗️ Tamirhane Kur (${ECONOMY.workshopBuildCost.toLocaleString('tr-TR')} ₺)</button>
+              </div>
+            `;
+          }
+          return `
+            <div class="card">
+              <div class="row">
+                <strong class="card-title">🏗️ ${bName} Özel Tamirhanesi</strong>
+                <span class="badge ok">Aktif (%80 Taban İndirim)</span>
+              </div>
+              ${
+                b.mechanicId
+                  ? `<div class="row">
+                       <div>
+                         <strong>🔧 ${b.mechanicName}</strong> <span class="badge">Sv.${b.mechanicLevel ?? 1}</span>
+                         <div class="muted" style="font-size:12px;">Ek Maliyet İndirimi: -%${b.mechanicSkillDiscountPct ?? 15} • Bakım Hızı: +%${b.mechanicSpeedBonusPct ?? 20} • ${(b.mechanicSalary ?? 38000).toLocaleString('tr-TR')} ₺/ay</div>
+                       </div>
+                       <button class="btn danger" style="min-height:34px;padding:4px 10px;" data-fire-mechanic-ask="${b.cityId}">İşten Çıkar</button>
+                     </div>`
+                  : `<div style="border-top:1px solid var(--border-color);padding-top:6px;">
+                       <div class="row" style="margin-bottom:4px;">
+                         <strong style="font-size:12.5px;">🔧 Makine Ustası Aday İlanı</strong>
+                         <button class="btn" style="min-height:30px;padding:3px 9px;font-size:11.5px;" data-refresh-mechanic-market="1">🔄 Yenile</button>
+                       </div>
+                       ${(state.mechanicMarket ?? [])
+                         .map(
+                           (mc) => `
+                             <div class="row" style="padding:5px 0;border-top:1px solid var(--border-color);">
+                               <div>
+                                 <strong>${mc.name}</strong> <span class="badge">Sv.${mc.level}</span>
+                                 <div class="muted" style="font-size:11.5px;">Ek İndirim: -%${mc.skillDiscountPct} • Hız: +%${mc.speedBonusPct} • ${mc.monthlySalary.toLocaleString('tr-TR')} ₺/ay</div>
+                               </div>
+                               <button class="btn primary" style="min-height:34px;padding:4px 10px;font-size:12px;" data-hire-mechanic="${b.cityId}" data-mechanic-cand="${mc.id}" ${state.money < mc.hireFee ? 'disabled' : ''}>İşe Al (${mc.hireFee.toLocaleString('tr-TR')} ₺)</button>
+                             </div>
+                           `
+                         )
+                         .join('')}
+                     </div>`
+              }
+            </div>
+          `;
+        })
+        .join('') || '<div class="card"><p class="muted">Tamirhane kurabilmek için en az bir şubeni <strong>3. Seviye (Lojistik Üssü)</strong> yapmalısın.</p></div>';
+
+      const truckSvcHtml = Object.values(state.trucks)
+        .map((trk) => {
+          const m = TRUCK_MODEL_MAP[trk.modelId];
+          const cond = Math.round(trk.condition);
+          const rep = computeRepairCost(state, trk.condition, trk.cityId);
+          const canRep = !trk.activeTripId && cond < 100 && state.money >= rep.cost;
+          return `
+            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-color);">
+              <div>
+                <strong>#${trk.fleetNumber ?? 1} ${m?.name ?? trk.modelId}</strong> <span class="badge">%${cond}</span>
+                <div class="muted" style="font-size:11.5px;">${CITY_MAP[trk.cityId]?.name ?? trk.cityId} • ${rep.isOwnWorkshop ? `Kendi Tamirhanemiz (-%${rep.discountPct})` : 'Dış Servis'}</div>
+              </div>
+              <button class="btn primary" style="min-height:34px;padding:4px 10px;font-size:12px;" data-repair-truck="${trk.id}" ${canRep ? '' : 'disabled'}>${cond >= 100 ? 'Tam' : `Tamir (${rep.cost.toLocaleString('tr-TR')} ₺)`}</button>
+            </div>
+          `;
+        })
+        .join('') || '<p class="muted">Çekici yok.</p>';
+
+      const trailerSvcHtml = Object.values(state.trailers)
+        .map((tr) => {
+          const tm = TRAILER_MODEL_MAP[tr.type];
+          const cond = Math.round(tr.condition ?? 100);
+          const rep = computeRepairCost(state, tr.condition ?? 100, tr.cityId);
+          const tCost = Math.round(rep.cost * 0.65);
+          const busy = Boolean(tr.attachedTruckId && state.trucks[tr.attachedTruckId]?.activeTripId);
+          const canRep = !busy && cond < 100 && state.money >= tCost;
+          return `
+            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-color);">
+              <div>
+                <strong>#${tr.fleetNumber ?? 1} ${tm.name}</strong> <span class="badge">%${cond}</span>
+                <div class="muted" style="font-size:11.5px;">${CITY_MAP[tr.cityId]?.name ?? tr.cityId} • ${rep.isOwnWorkshop ? `Kendi Tamirhanemiz (-%${rep.discountPct})` : 'Dış Servis'}</div>
+              </div>
+              <button class="btn primary" style="min-height:34px;padding:4px 10px;font-size:12px;" data-repair-trailer="${tr.id}" ${canRep ? '' : 'disabled'}>${cond >= 100 ? 'Tam' : `Tamir (${tCost.toLocaleString('tr-TR')} ₺)`}</button>
+            </div>
+          `;
+        })
+        .join('') || '<p class="muted">Dorse yok.</p>';
+
+      return `
+        ${subNav}
+        ${prefCard}
+        ${workshopBranchesHtml}
+        <div class="card">
+          <strong class="card-title">🚛 Çekici Kondisyon & Bakım</strong>
+          ${truckSvcHtml}
+        </div>
+        <div class="card">
+          <strong class="card-title">📦 Dorse Kondisyon & Bakım</strong>
+          ${trailerSvcHtml}
+        </div>
+      `;
+    }
+
     if (fleetSubTab === 'drivers') {
       const driversHtml = Object.values(state.drivers)
         .map((d) => {
           const dCity = CITY_MAP[d.cityId]?.name ?? d.cityId;
           const canTransfer = !d.assignedTruckId && !d.activeTripId && selectedCityId !== d.cityId;
           const tachoText =
-            d.restHoursRemaining > 0
-              ? `😴 Mola (${Math.ceil(d.restHoursRemaining)}s)`
-              : `⏱️ ${d.driveHoursSinceRest.toFixed(1)}/${ECONOMY.tachographMaxDriveHours}s`;
+            (d.leaveHoursRemaining ?? 0) > 0
+              ? `🏖️ Aylık İzinde (${Math.ceil(d.leaveHoursRemaining ?? 0)}s)`
+              : d.restHoursRemaining > 0
+                ? `😴 Mola (${Math.ceil(d.restHoursRemaining)}s)`
+                : `⏱️ Günlük: ${d.driveHoursSinceRest.toFixed(1)}/${ECONOMY.tachographMaxDriveHours}s • Haftalık: ${(d.weeklyDriveHours ?? 0).toFixed(1)}/${ECONOMY.tachographWeeklyMaxHours}s`;
           const missingCerts = DRIVER_CERTS.filter((c) => !d.certifications.includes(c.id));
           const drvColor = getDriverColor(state, d.id);
           const nextXp = xpForNextDriverLevel(d.level);
@@ -1428,13 +1607,12 @@ export function mountModernApp(root: HTMLElement): void {
               <div class="filter-row">
                 ${missingCerts
                   .map((c) => {
-                    const reqLvl = CERT_REQUIRED_LEVEL[c.id] ?? 1;
-                    const freeByExp = d.level >= reqLvl;
-                    const cost = freeByExp ? 0 : c.trainingCost;
-                    return `<button class="btn" style="min-height:34px; padding:4px 10px; font-size:12px;" data-train-driver="${d.id}" data-cert="${c.id}" ${state.money < cost ? 'disabled' : ''}>+${c.shortLabel} ${freeByExp ? '(Deneyim: Ücretsiz)' : `(${(cost / 1000).toFixed(0)}K • Sv.${reqLvl} ücretsiz)`}</button>`;
+                    const cost = c.trainingCost;
+                    return `<button class="btn" style="min-height:34px; padding:4px 10px; font-size:12px;" data-train-driver="${d.id}" data-cert="${c.id}" ${state.money < cost ? 'disabled' : ''}>+${c.shortLabel} (${(cost / 1000).toFixed(0)}K ₺)</button>`;
                   })
                   .join('')}
                 ${canTransfer ? `<button class="btn primary" style="min-height:34px; padding:4px 10px; font-size:12px;" data-transfer-driver="${d.id}" data-dest="${selectedCityId}">Transfer → ${CITY_MAP[selectedCityId]?.name}</button>` : ''}
+                ${!d.isPlayer && !d.activeTripId ? `<button class="btn danger" style="min-height:34px; padding:4px 10px; font-size:12px;" data-fire-driver-ask="${d.id}">İşten Çıkar</button>` : ''}
               </div>
               ${recentHtml ? `<div style="margin-top:4px;padding-top:6px;border-top:1px solid var(--border-color);"><div class="muted" style="font-size:11px;margin-bottom:2px;">Son Seferler</div>${recentHtml}</div>` : ''}
             </div>
@@ -1512,7 +1690,7 @@ export function mountModernApp(root: HTMLElement): void {
         <button class="btn ${companySubTab === 'branches' ? 'primary' : ''}" data-company-sub="branches">🏢 Şubeler</button>
         <button class="btn ${companySubTab === 'overview' ? 'primary' : ''}" data-company-sub="overview">📊 Finans</button>
         <button class="btn ${companySubTab === 'bank' ? 'primary' : ''}" data-company-sub="bank">🏦 Banka</button>
-        <button class="btn ${companySubTab === 'market' ? 'primary' : ''}" data-company-sub="market">🏆 Pazar</button>
+        <button class="btn ${companySubTab === 'market' ? 'primary' : ''}" data-company-sub="market">📈 Pazar</button>
       </div>
     `;
 
@@ -1544,26 +1722,34 @@ export function mountModernApp(root: HTMLElement): void {
                 <span class="badge">Sv.${b.garageLevel} • ${lvlDef.name}</span>
               </div>
               <div class="muted">
-                Kapasite: ${used}/${lvlDef.capacity} Tır • İndirim: %${Math.round(lvlDef.discountRate * 100)} • Gider: ${lvlDef.monthlyUpkeep.toLocaleString('tr-TR')} ₺/ay
-                ${b.garageLevel === 3 ? '<br/><strong style="color:var(--success);">Hub Bonusu: +%12 Gelir</strong>' : ''}
+                Kapasite: ${used}/${lvlDef.capacity} Tır • Gider: ${lvlDef.monthlyUpkeep.toLocaleString('tr-TR')} ₺/ay<br/>
+                <strong style="color:var(--success);">Bakım & Yakıt İndirimi: %${Math.round(lvlDef.discountRate * 100)}${b.garageLevel === 3 ? ' • Hub Bonusu: +%12 Gelir' : ''}</strong>
               </div>
               ${
                 b.managerId
                   ? `<div class="row">
-                       <span>👔 <strong>${b.managerName}</strong> (Sv.${b.managerLevel ?? 1} • ${MANAGER_BONUS_LABELS[b.managerBonusType ?? 'freight_boost']} +%${b.managerBonusPct ?? 5})</span>
-                       <button class="btn danger" style="min-height:34px; padding:4px 10px;" data-fire-manager="${b.cityId}">Görevden Al</button>
+                       <div>
+                         <strong>👔 ${b.managerName}</strong> <span class="badge">Sv.${b.managerLevel ?? 1}</span>
+                         <div class="muted" style="font-size:12px;color:var(--success);">${MANAGER_BONUS_LABELS[b.managerBonusType ?? 'freight_boost']} +%${b.managerBonusPct ?? 5}</div>
+                       </div>
+                       <button class="btn danger" style="min-height:34px; padding:4px 10px;" data-fire-manager-ask="${b.cityId}">Görevden Al</button>
                      </div>
                      <div class="muted" style="font-size:11.5px;">Müdür XP: ${b.managerXp ?? 0}/${xpForNextManagerLevel(b.managerLevel ?? 1)} • Maaş: ${(b.managerSalary ?? ECONOMY.branchManagerMonthlySalary).toLocaleString('tr-TR')} ₺/ay</div>
                      <div class="filter-row">
-                       <button class="filter-btn ${b.managerMode === 'contracts_first' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="contracts_first">İhale/Kontrat</button>
-                       <button class="filter-btn ${b.managerMode === 'autonomous' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="autonomous">Serbest Oto</button>
+                       <span class="muted" style="font-size:11px;align-self:center;">Çalışma Modu:</span>
+                       <button class="filter-btn ${b.managerMode === 'contracts_first' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="contracts_first">İhale/Kontrat Öncelikli</button>
+                       <button class="filter-btn ${b.managerMode === 'autonomous' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="autonomous">Normal Mod</button>
                        <button class="filter-btn ${b.managerMode === 'paused' ? 'active' : ''}" data-mgr-mode-branch="${b.cityId}" data-mgr-mode="paused">Duraklat</button>
-                       <button class="btn" style="min-height:34px; padding:4px 10px;" data-run-managers-now="1">Sevk Et</button>
                      </div>
                      <div class="filter-row">
-                       <span class="muted" style="font-size:11px;">Rota:</span>
+                       <span class="muted" style="font-size:11px;align-self:center;">Rota Önceliği:</span>
                        <button class="filter-btn ${(b.routePreference ?? 'fastest') === 'fastest' ? 'active' : ''}" data-mgr-route-branch="${b.cityId}" data-mgr-route="fastest">🟢 Otoyol (Hızlı)</button>
                        <button class="filter-btn ${b.routePreference === 'economic' ? 'active' : ''}" data-mgr-route-branch="${b.cityId}" data-mgr-route="economic">🔴 Ekonomik (Ücretsiz)</button>
+                     </div>
+                     <div class="filter-row">
+                       <span class="muted" style="font-size:11px;align-self:center;">Servis & Bakım Tercihi:</span>
+                       <button class="filter-btn ${(b.maintenancePreference ?? 'auto_drop_city') === 'auto_drop_city' ? 'active' : ''}" data-mgr-maint-branch="${b.cityId}" data-mgr-maint="auto_drop_city">🏙️ Şehirde Oto</button>
+                       <button class="filter-btn ${b.maintenancePreference === 'own_workshop' ? 'active' : ''}" data-mgr-maint-branch="${b.cityId}" data-mgr-maint="own_workshop">🏗️ Tamirhane</button>
                      </div>
                      <div class="filter-row">
                        <button class="filter-btn ${b.managePlayerDriver ? 'active' : ''}" data-mgr-player-branch="${b.cityId}" data-mgr-player="${b.managePlayerDriver ? '0' : '1'}">${b.managePlayerDriver ? '✅ Kurucu Şoförü de Yönetiyor' : '☐ Kurucu Şoförü de Yönet'}</button>
@@ -1571,7 +1757,7 @@ export function mountModernApp(root: HTMLElement): void {
                   : b.garageLevel >= 2
                     ? `<div style="border-top:1px solid var(--border-color);padding-top:8px;">
                          <div class="row" style="margin-bottom:6px;">
-                           <strong style="font-size:13px;">👔 Müdür Personel Pazarı</strong>
+                           <strong style="font-size:13px;">👔 Müdür Aday İlanı</strong>
                            <button class="btn" style="min-height:30px;padding:3px 9px;font-size:11.5px;" data-refresh-manager-market="1">🔄 Yenile</button>
                          </div>
                          ${(state.managerMarket ?? [])
@@ -1580,9 +1766,10 @@ export function mountModernApp(root: HTMLElement): void {
                                <div class="row" style="padding:5px 0; border-top:1px solid var(--border-color);">
                                  <div>
                                    <strong>${mc.name}</strong> <span class="badge">Sv.${mc.level}</span>
-                                   <div class="muted" style="font-size:11.5px;">${MANAGER_BONUS_LABELS[mc.bonusType]} +%${mc.bonusPct} • ${mc.monthlySalary.toLocaleString('tr-TR')} ₺/ay</div>
+                                   <div class="muted" style="font-size:11.5px;color:var(--success);">${MANAGER_BONUS_LABELS[mc.bonusType]} +%${mc.bonusPct}</div>
+                                   <div class="muted" style="font-size:11px;">${mc.monthlySalary.toLocaleString('tr-TR')} ₺/ay</div>
                                  </div>
-                                 <button class="btn primary" style="min-height:34px;padding:4px 10px;font-size:12px;" data-hire-manager="${b.cityId}" data-manager-cand="${mc.id}" ${state.money < mc.hireFee ? 'disabled' : ''}>Ata (${mc.hireFee.toLocaleString('tr-TR')} ₺)</button>
+                                 <button class="btn primary" style="min-height:34px;padding:4px 10px;font-size:12px;" data-hire-manager="${b.cityId}" data-manager-cand="${mc.id}" ${state.money < mc.hireFee ? 'disabled' : ''}>İşe Al (${mc.hireFee.toLocaleString('tr-TR')} ₺)</button>
                                </div>
                              `
                            )
@@ -1592,8 +1779,16 @@ export function mountModernApp(root: HTMLElement): void {
               }
               ${
                 nextLvl
-                  ? `<button class="btn primary" data-upgrade-branch="${b.cityId}" ${state.money < nextLvl.upgradeCost ? 'disabled' : ''}>Yükselt Sv.${nextLvl.level} (${nextLvl.capacity} Tır) • ${nextLvl.upgradeCost.toLocaleString('tr-TR')} ₺</button>`
-                  : `<span class="badge ok">Maksimum Seviye (Hub Aktif)</span>`
+                  ? `<div class="muted" style="font-size:11.5px;margin-top:4px;color:var(--success);">
+                       Sonraki Seviye (Sv.${nextLvl.level}) Kazanımı: Bakım & Yakıt İndirimi %${Math.round(nextLvl.discountRate * 100)}${nextLvl.level === 3 ? ' • Hub Bonusu +%12 Gelir • Tamirhane Kurulumu' : ' • Şube Müdürü Atama'}
+                     </div>
+                     <button class="btn primary" data-upgrade-branch="${b.cityId}" ${state.money < nextLvl.upgradeCost ? 'disabled' : ''}>Yükselt Sv.${nextLvl.level} (${nextLvl.capacity} Tır) • ${nextLvl.upgradeCost.toLocaleString('tr-TR')} ₺</button>`
+                  : `<span class="badge ok">Maksimum Seviye (Hub Aktif${b.hasWorkshop ? ' • Tamirhane Kurulu' : ''})</span>`
+              }
+              ${
+                !b.isHq
+                  ? `<button class="btn danger" style="min-height:34px;padding:4px 10px;font-size:12px;" data-sell-branch-ask="${b.cityId}">🏢 Şubeyi Sat</button>`
+                  : ''
               }
             </div>
           `;
@@ -1684,7 +1879,7 @@ export function mountModernApp(root: HTMLElement): void {
               <strong class="card-title">${pkg.name}</strong>
               <strong style="color:var(--success);">${pkg.principal.toLocaleString('tr-TR')} ₺</strong>
             </div>
-            <div class="muted">${pkg.termMonths} ay • %${Math.round(pkg.annualInterestRate * 100)} faiz • Taksit: ${monthly.toLocaleString('tr-TR')} ₺/ay</div>
+            <div class="muted">${pkg.termMonths} ay • <strong>Yıllık %${Math.round(pkg.annualInterestRate * 100)} faiz</strong> • Taksit: ${monthly.toLocaleString('tr-TR')} ₺/ay</div>
             <div class="row">
               <span class="muted">Not: ${pkg.minCreditScore} • İtibar: ${pkg.minReputation}</span>
               <button class="btn primary" data-take-loan="${pkg.id}" ${disabled ? 'disabled' : ''}>Kredi Çek</button>
@@ -1813,13 +2008,30 @@ export function mountModernApp(root: HTMLElement): void {
 
     if (menuSubTab === 'saves') {
       const slotMap = new Map(saveSlots.map((s) => [s.slotId, s]));
+      const autoOn = state.autoSaveEnabled !== false;
+      const autoFreq = state.autoSaveFrequency ?? 'weekly';
+      const autoRows = ['auto_1', 'auto_2', 'auto_3']
+        .map((id, i) => {
+          const meta = slotMap.get(id);
+          return `
+            <div class="card">
+              <div class="row">
+                <strong>🔄 Otomatik Kayıt #${i + 1}</strong>
+                <span class="muted">${meta ? `${Math.round(meta.money).toLocaleString('tr-TR')} ₺` : 'Boş'}</span>
+              </div>
+              <button class="btn" data-load-slot="${id}" ${meta ? '' : 'disabled'}>Yükle</button>
+            </div>
+          `;
+        })
+        .join('');
+
       const manualRows = ['manual_1', 'manual_2', 'manual_3']
         .map((id, i) => {
           const meta = slotMap.get(id);
           return `
             <div class="card">
               <div class="row">
-                <strong>Slot ${i + 1}</strong>
+                <strong>💾 Manuel Slot ${i + 1}</strong>
                 <span class="muted">${meta ? `${Math.round(meta.money).toLocaleString('tr-TR')} ₺` : 'Boş'}</span>
               </div>
               <div class="subtabs">
@@ -1833,7 +2045,22 @@ export function mountModernApp(root: HTMLElement): void {
 
       return `
         ${subNav}
-        <strong class="card-title">Kayıt Slotları</strong>
+        <div class="card">
+          <strong class="card-title">🔄 Otomatik Kayıt Ayarları</strong>
+          <label class="row" style="cursor:pointer;">
+            <span class="muted">Otomatik Kayıt</span>
+            <input type="checkbox" id="autosave-enabled-toggle" ${autoOn ? 'checked' : ''} />
+          </label>
+          <div class="filter-row">
+            <span class="muted" style="font-size:11.5px;align-self:center;">Sıklık:</span>
+            <button class="filter-btn ${autoFreq === 'daily' ? 'active' : ''}" data-autosave-freq="daily">Her Gün</button>
+            <button class="filter-btn ${autoFreq === 'weekly' ? 'active' : ''}" data-autosave-freq="weekly">Haftada Bir</button>
+            <button class="filter-btn ${autoFreq === 'monthly' ? 'active' : ''}" data-autosave-freq="monthly">Ayda Bir</button>
+          </div>
+        </div>
+        <strong class="card-title">Otomatik Kayıtlar (3 Slot)</strong>
+        ${autoRows}
+        <strong class="card-title">Manuel Kayıtlar (3 Slot)</strong>
         ${manualRows}
         <div class="card">
           <strong class="card-title">Dosya & Yeni Oyun</strong>
@@ -1841,9 +2068,10 @@ export function mountModernApp(root: HTMLElement): void {
             <button class="btn" data-export-json="1">JSON İndir</button>
             <button class="btn" data-import-json="1">JSON Yükle</button>
           </div>
-          <div class="subtabs">
-            <button class="btn" data-new-game="career">🆕 Kariyer (150K)</button>
-            <button class="btn primary" data-new-game="test">🧪 Test (100M)</button>
+          <div class="subtabs-3">
+            <button class="btn" data-new-game="career">🆕 Kariyer</button>
+            <button class="btn primary" data-new-game="realistic">🧭 Gerçekçi</button>
+            <button class="btn" data-new-game="test">🧪 Test (100M)</button>
           </div>
         </div>
       `;
@@ -1881,6 +2109,7 @@ export function mountModernApp(root: HTMLElement): void {
             <span class="muted">Kritik uyarıda oyunu duraklat</span>
             <input type="checkbox" id="auto-pause-toggle" ${state.autoPauseOnCritical ? 'checked' : ''} />
           </label>
+          <button id="open-how-to-play" class="btn">📖 Nasıl Oynanır Rehberi</button>
           <button id="open-map-editor" class="btn primary">🛠️ Harita Editörünü Aç (Yol/Şehir Düzenle)</button>
           <button id="pwa-install" class="btn primary" style="display:${deferredInstallPrompt ? 'inline-flex' : 'none'};">📲 Uygulamayı Cihaza Kur</button>
         </div>
@@ -2011,6 +2240,71 @@ export function mountModernApp(root: HTMLElement): void {
     }
   });
 
+  function formatErr(err?: string): string {
+    if (err === 'exceeds_weekly_hours') return 'Çalışma süresini aşıyor! (Haftalık 45s sınırı)';
+    if (err === 'driver_on_leave') return 'Şoför aylık izinde!';
+    if (err === 'insufficient_funds') return 'Bakiye yetersiz!';
+    if (err === 'branch_has_trucks') return 'Şubeyi satmak için önce bağlı çekicileri taşı/sat.';
+    if (err === 'branch_has_staff') return 'Şubeyi satmak için önce müdür ve ustayı görevden al.';
+    if (err === 'cannot_sell_hq') return 'Ana Merkez satılamaz.';
+    if (err === 'requires_garage_level_3') return 'Tamirhane için şube Sv.3 olmalı.';
+    return err ? `Hata: ${err}` : 'İşlem yapılamadı.';
+  }
+
+  function openCustomModal(
+    title: string,
+    bodyHtml: string,
+    onAction?: (btn: HTMLButtonElement, close: () => void) => void
+  ): void {
+    const existing = document.getElementById('al-custom-modal');
+    existing?.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'al-custom-modal';
+    wrap.className = 'confirm-overlay open';
+    wrap.style.zIndex = '9999';
+    wrap.innerHTML = `
+      <div class="confirm-dialog" style="max-width:460px;max-height:84vh;overflow-y:auto;">
+        <div class="row" style="margin-bottom:8px;">
+          <strong class="card-title" style="font-size:15px;">${title}</strong>
+          <button class="sheet-close-btn" style="min-height:30px;padding:3px 9px;" data-modal-close="1">✕</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">${bodyHtml}</div>
+      </div>
+    `;
+    const close = () => wrap.remove();
+    wrap.addEventListener('click', (ev) => {
+      if (ev.target === wrap) {
+        close();
+        return;
+      }
+      const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>('button');
+      if (!btn) return;
+      if (btn.dataset.modalClose) {
+        close();
+        return;
+      }
+      onAction?.(btn, close);
+    });
+    document.body.appendChild(wrap);
+  }
+
+  function openHowToPlayGuide(): void {
+    openCustomModal(
+      '📖 Anadolu Lojistik — Nasıl Oynanır?',
+      `
+        <div class="muted" style="font-size:12.5px;line-height:1.5;">
+          <p><strong>1. Serbest Şoför & Şirket Kurma:</strong> Başlangıçta serbest işler alarak nakit ve itibar biriktir. Yeterli sermayeye ulaşınca <strong>Şirket</strong> sekmesinden kendi lojistik şirketini kur.</p>
+          <p><strong>2. Filo, Şubeler & Müdürler:</strong> Galeri'den çekici, dorse ve şoför al. Şubeni Sv.2 yapınca <strong>Şube Müdürü</strong> atayıp filonu otomatik yönetebilirsin. Sv.3 şubeler <strong>+%12 Hub Bonusu</strong> verir ve <strong>12M ₺</strong>'ye özel tamirhane kurulabilir.</p>
+          <p><strong>3. Sürüş Mevzuatı (9s / 45s & İzin):</strong> Şoförler günde en fazla <strong>9 saat</strong>, haftada en fazla <strong>45 saat</strong> araç kullanabilir. Haftalık limit işe başlanan günün haftalık dönümünde sıfırlanır. Şoförler her ay izin kullanır.</p>
+          <p><strong>4. Yol Fiziği, Eğim & HGS:</strong> Yeşil otoyollar hızlı (~80–90 km/s) ama ücretlidir (3 ₺/km). Kırmızı yollar (~70–80 km/s) ve siyah yollar (~60–70 km/s) ücretsizdir. Rakım eğimi ve dağ geçitleri motor gücüne (HP) göre hızı ve yakıtı etkiler.</p>
+          <p><strong>5. Gerçekçi Mod & Otomatik Kayıt:</strong> <strong>Menü → Kayıtlar</strong> bölümünden <strong>Gerçekçi Mod</strong> başlatabilir, otomatik kayıt sıklığını (Günlük/Haftalık/Aylık) ayarlayabilirsin.</p>
+        </div>
+        <button class="btn primary" data-modal-close="1">Anladım, Oyuna Başla!</button>
+      `
+    );
+    localStorage.setItem('al_guide_seen_v2', '1');
+  }
+
   contextCard.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
     if (!btn) return;
@@ -2028,14 +2322,14 @@ export function mountModernApp(root: HTMLElement): void {
     }
     if (btn.dataset.ctxBus) {
       const res = transferDriver(state, 'player', btn.dataset.ctxBus);
-      showToast(res.ok ? 'Otobüs transferi başladı!' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Otobüs transferi başladı!' : formatErr(res.error));
       renderHud();
       renderContextCard();
       return;
     }
     if (btn.dataset.ctxBranch) {
       const res = openBranch(state, btn.dataset.ctxBranch);
-      showToast(res.ok ? 'Yeni şube açıldı!' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Yeni şube açıldı!' : formatErr(res.error));
       renderHud();
       renderContextCard();
       return;
@@ -2059,8 +2353,48 @@ export function mountModernApp(root: HTMLElement): void {
       openSection('fleet');
       return;
     }
+    if (btn.dataset.ctxBusPick) {
+      const targetCityId = btn.dataset.ctxBusPick;
+      const targetName = CITY_MAP[targetCityId]?.name ?? targetCityId;
+      const freeDrivers = Object.values(state.drivers).filter(
+        (d) => !d.activeTripId && !d.assignedTruckId && d.cityId !== targetCityId
+      );
+      if (freeDrivers.length === 0) {
+        showToast('Otobüsle gönderilebilecek boşta şoför yok.');
+        return;
+      }
+      const rows = freeDrivers
+        .map((d) => {
+          const r = findRoute(d.cityId, targetCityId);
+          const cost = r
+            ? Math.round(ECONOMY.driverTransferCostBase + r.totalDistanceKm * ECONOMY.driverTransferCostPerKm)
+            : 0;
+          const hrs = r ? Math.max(1, Math.ceil(r.totalDistanceKm / ECONOMY.driverTransferSpeedKmh)) : 0;
+          return `
+            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-color);">
+              <div>
+                <strong>${d.name}${d.isPlayer ? ' (Sen)' : ''}</strong>
+                <div class="muted" style="font-size:11.5px;">${CITY_MAP[d.cityId]?.name ?? d.cityId} → ${targetName} (${r?.totalDistanceKm ?? 0} km • ~${hrs}s)</div>
+              </div>
+              <button class="btn primary" style="min-height:34px;padding:4px 10px;font-size:12px;" data-pick-bus-drv="${d.id}" ${!r || state.money < cost ? 'disabled' : ''}>Gönder (${cost.toLocaleString('tr-TR')} ₺)</button>
+            </div>
+          `;
+        })
+        .join('');
+      openCustomModal(`🚌 ${targetName} — Otobüs ile Şoför Gönder`, rows, (mBtn, close) => {
+        if (mBtn.dataset.pickBusDrv) {
+          const res = transferDriver(state, mBtn.dataset.pickBusDrv, targetCityId);
+          showToast(res.ok ? 'Otobüs transferi başladı!' : formatErr(res.error));
+          close();
+          renderHud();
+          renderContextCard();
+        }
+      });
+      return;
+    }
     if (btn.dataset.ctxSendDriver) {
       const targetCityId = btn.dataset.ctxSendDriver;
+      const targetName = CITY_MAP[targetCityId]?.name ?? targetCityId;
       const readyTrucks = Object.values(state.trucks).filter(
         (t) => !t.activeTripId && Boolean(t.driverId) && t.cityId !== targetCityId
       );
@@ -2068,30 +2402,51 @@ export function mountModernApp(root: HTMLElement): void {
         showToast('Gönderilebilecek boşta şoförlü çekici yok.');
         return;
       }
-      // En yakın müsait çekiciyi (öncelik kurucu şoförde değilse ilk uygunu) seç
-      const chosen = readyTrucks[0];
-      const drv = chosen.driverId ? state.drivers[chosen.driverId] : null;
-      const model = TRUCK_MODEL_MAP[chosen.modelId];
-      askDispatchConfirm({
-        title: '🚛 Boş Sefer / Şoför Gönder',
-        route: `${CITY_MAP[chosen.cityId]?.name ?? chosen.cityId} → ${CITY_MAP[targetCityId]?.name ?? targetCityId}`,
-        details: `${drv?.name ?? 'Şoför'} • ${model?.name ?? chosen.modelId}`,
-        rewardText: 'Boş Sefer (Gelir: 0 ₺)',
-        originCityId: chosen.cityId,
-        destCityId: targetCityId,
-        truckMaxSpeedKmh: model ? 84 * model.speedBonus : 84,
-        fuelCostPerKm: model ? (model.fuelPer100Km / 100) * state.fuelPricePerLiter : 18,
-        onConfirm: (pref) => {
-          const res = dispatchDeadhead(state, chosen.id, targetCityId, pref);
-          if (!res.ok) showToast(`Gönderilemedi: ${res.error ?? 'hata'}`);
-          else {
-            sound.playDispatch();
-            renderHud();
-            renderSheet();
-            renderContextCard();
-            showToast(`${drv?.name ?? 'Tır'} ${CITY_MAP[targetCityId]?.name ?? targetCityId} yönüne sevk edildi.`);
-          }
-        },
+      const rows = readyTrucks
+        .map((t) => {
+          const drv = t.driverId ? state.drivers[t.driverId] : null;
+          const mdl = TRUCK_MODEL_MAP[t.modelId];
+          const r = findRoute(t.cityId, targetCityId);
+          return `
+            <div class="row" style="padding:6px 0;border-top:1px solid var(--border-color);">
+              <div>
+                <strong>${drv?.name ?? 'Şoför'}</strong> <span class="badge">#${t.fleetNumber ?? 1} ${mdl?.name ?? t.modelId}</span>
+                <div class="muted" style="font-size:11.5px;">${CITY_MAP[t.cityId]?.name ?? t.cityId} → ${targetName} (${r?.totalDistanceKm ?? 0} km)</div>
+              </div>
+              <button class="btn primary" style="min-height:34px;padding:4px 10px;font-size:12px;" data-pick-send-truck="${t.id}">Seç</button>
+            </div>
+          `;
+        })
+        .join('');
+      openCustomModal(`🚛 ${targetName} — Şoför Gönder`, rows, (mBtn, close) => {
+        const tid = mBtn.dataset.pickSendTruck;
+        if (!tid) return;
+        const chosen = state.trucks[tid];
+        if (!chosen) return;
+        close();
+        const drv = chosen.driverId ? state.drivers[chosen.driverId] : null;
+        const model = TRUCK_MODEL_MAP[chosen.modelId];
+        askDispatchConfirm({
+          title: '🚛 Boş Sefer / Şoför Gönder',
+          route: `${CITY_MAP[chosen.cityId]?.name ?? chosen.cityId} → ${targetName}`,
+          details: `${drv?.name ?? 'Şoför'} • #${chosen.fleetNumber ?? 1} ${model?.name ?? chosen.modelId}`,
+          rewardText: 'Boş Sefer (Gelir: 0 ₺)',
+          originCityId: chosen.cityId,
+          destCityId: targetCityId,
+          truckMaxSpeedKmh: model ? 84 * model.speedBonus : 84,
+          fuelCostPerKm: model ? (model.fuelPer100Km / 100) * state.fuelPricePerLiter : 18,
+          onConfirm: (pref) => {
+            const res = dispatchDeadhead(state, chosen.id, targetCityId, pref);
+            if (!res.ok) showToast(formatErr(res.error));
+            else {
+              sound.playDispatch();
+              renderHud();
+              renderSheet();
+              renderContextCard();
+              showToast(`${drv?.name ?? 'Tır'} ${targetName} yönüne sevk edildi.`);
+            }
+          },
+        });
       });
     }
   });
@@ -2162,6 +2517,9 @@ export function mountModernApp(root: HTMLElement): void {
     } else if (target.id === 'auto-pause-toggle') {
       state.autoPauseOnCritical = (target as HTMLInputElement).checked;
       showToast(state.autoPauseOnCritical ? 'Kritik uyarıda duraklatma açıldı.' : 'Otomatik duraklatma kapatıldı.');
+    } else if (target.id === 'autosave-enabled-toggle') {
+      state.autoSaveEnabled = (target as HTMLInputElement).checked;
+      showToast(state.autoSaveEnabled ? 'Otomatik kayıt açıldı.' : 'Otomatik kayıt kapatıldı.');
     }
   });
 
@@ -2169,6 +2527,170 @@ export function mountModernApp(root: HTMLElement): void {
     const el = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
     if (!el) return;
 
+    if (el.id === 'open-how-to-play') {
+      openHowToPlayGuide();
+      return;
+    }
+    if (el.dataset.trailerFilter) {
+      trailerFilter = el.dataset.trailerFilter as TrailerType | 'all';
+      renderSheet();
+      return;
+    }
+    if (el.dataset.autosaveFreq) {
+      state.autoSaveFrequency = el.dataset.autosaveFreq as AutoSaveFrequency;
+      showToast(
+        state.autoSaveFrequency === 'daily'
+          ? 'Otomatik kayıt: Her gün'
+          : state.autoSaveFrequency === 'monthly'
+            ? 'Otomatik kayıt: Ayda bir'
+            : 'Otomatik kayıt: Haftada bir'
+      );
+      renderSheet();
+      return;
+    }
+    if (el.dataset.globalMaintPref) {
+      setGlobalMaintenancePreference(state, el.dataset.globalMaintPref as MaintenancePreference);
+      renderSheet();
+      return;
+    }
+    if (el.dataset.mgrMaintBranch && el.dataset.mgrMaint) {
+      setBranchMaintenancePreference(state, el.dataset.mgrMaintBranch, el.dataset.mgrMaint as MaintenancePreference);
+      renderSheet();
+      return;
+    }
+    if (el.dataset.buildWorkshop) {
+      const res = buildBranchWorkshop(state, el.dataset.buildWorkshop);
+      showToast(res.ok ? 'Özel tamirhane kuruldu!' : formatErr(res.error));
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.refreshMechanicMarket) {
+      refreshMechanicMarket(state);
+      renderSheet();
+      return;
+    }
+    if (el.dataset.hireMechanic) {
+      const res = hireBranchMechanic(state, el.dataset.hireMechanic, el.dataset.mechanicCand);
+      showToast(res.ok ? 'Makine ustası işe alındı!' : formatErr(res.error));
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.repairTruck) {
+      const res = repairTruck(state, el.dataset.repairTruck);
+      showToast(res.ok ? 'Çekici tamir edildi (%100).' : formatErr(res.error));
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.repairTrailer) {
+      const res = repairTrailer(state, el.dataset.repairTrailer);
+      showToast(res.ok ? 'Dorse tamir edildi (%100).' : formatErr(res.error));
+      renderHud();
+      renderSheet();
+      return;
+    }
+    if (el.dataset.fireManagerAsk) {
+      const cid = el.dataset.fireManagerAsk;
+      const br = state.branches[cid];
+      if (!br || !br.managerId) return;
+      const sev = (br.managerSalary ?? ECONOMY.branchManagerMonthlySalary) * 12;
+      openCustomModal(
+        '⚠️ Tazminat Uyarısı — Müdür İşten Çıkarma',
+        `<p class="muted"><strong>${br.managerName}</strong> görevden alındığında <strong>1 yıllık maaş (${sev.toLocaleString('tr-TR')} ₺)</strong> tazminat kesilecektir. Onaylıyor musun?</p>
+         <div class="subtabs">
+           <button class="btn" data-modal-close="1">Vazgeç</button>
+           <button class="btn danger" data-confirm-fire-mgr="1" ${state.money < sev ? 'disabled' : ''}>Tazminatı Öde & Çıkar</button>
+         </div>`,
+        (mBtn, close) => {
+          if (mBtn.dataset.confirmFireMgr) {
+            const res = fireBranchManager(state, cid);
+            showToast(res.ok ? 'Müdür görevden alındı (tazminat ödendi).' : formatErr(res.error));
+            close();
+            renderHud();
+            renderSheet();
+          }
+        }
+      );
+      return;
+    }
+    if (el.dataset.fireDriverAsk) {
+      const did = el.dataset.fireDriverAsk;
+      const drv = state.drivers[did];
+      if (!drv) return;
+      const sev = drv.monthlySalary * 12;
+      openCustomModal(
+        '⚠️ Tazminat Uyarısı — Şoför İşten Çıkarma',
+        `<p class="muted"><strong>${drv.name}</strong> işten çıkarıldığında <strong>1 yıllık maaş (${sev.toLocaleString('tr-TR')} ₺)</strong> tazminat kesilecektir. Onaylıyor musun?</p>
+         <div class="subtabs">
+           <button class="btn" data-modal-close="1">Vazgeç</button>
+           <button class="btn danger" data-confirm-fire-drv="1" ${state.money < sev ? 'disabled' : ''}>Tazminatı Öde & Çıkar</button>
+         </div>`,
+        (mBtn, close) => {
+          if (mBtn.dataset.confirmFireDrv) {
+            const res = fireDriver(state, did);
+            showToast(res.ok ? 'Şoför işten çıkarıldı (tazminat ödendi).' : formatErr(res.error));
+            close();
+            renderHud();
+            renderSheet();
+          }
+        }
+      );
+      return;
+    }
+    if (el.dataset.fireMechanicAsk) {
+      const cid = el.dataset.fireMechanicAsk;
+      const br = state.branches[cid];
+      if (!br || !br.mechanicId) return;
+      const sev = (br.mechanicSalary ?? 38000) * 12;
+      openCustomModal(
+        '⚠️ Tazminat Uyarısı — Makine Ustası Çıkarma',
+        `<p class="muted"><strong>${br.mechanicName}</strong> işten çıkarıldığında <strong>1 yıllık maaş (${sev.toLocaleString('tr-TR')} ₺)</strong> tazminat kesilecektir. Onaylıyor musun?</p>
+         <div class="subtabs">
+           <button class="btn" data-modal-close="1">Vazgeç</button>
+           <button class="btn danger" data-confirm-fire-mech="1" ${state.money < sev ? 'disabled' : ''}>Tazminatı Öde & Çıkar</button>
+         </div>`,
+        (mBtn, close) => {
+          if (mBtn.dataset.confirmFireMech) {
+            const res = fireBranchMechanic(state, cid);
+            showToast(res.ok ? 'Makine ustası çıkarıldı (tazminat ödendi).' : formatErr(res.error));
+            close();
+            renderHud();
+            renderSheet();
+          }
+        }
+      );
+      return;
+    }
+    if (el.dataset.sellBranchAsk) {
+      const cid = el.dataset.sellBranchAsk;
+      const br = state.branches[cid];
+      if (!br) return;
+      let inv = ECONOMY.branchOpenCost;
+      if (br.garageLevel >= 2) inv += GARAGE_LEVELS[2].upgradeCost;
+      if (br.garageLevel >= 3) inv += GARAGE_LEVELS[3].upgradeCost;
+      if (br.hasWorkshop) inv += ECONOMY.workshopBuildCost;
+      const refund = Math.round(inv * ECONOMY.branchSellRefundRate);
+      openCustomModal(
+        '🏢 Şube Satış Onayı',
+        `<p class="muted"><strong>${CITY_MAP[cid]?.name ?? cid}</strong> şubesini <strong>+${refund.toLocaleString('tr-TR')} ₺</strong> karşılığında satmak istiyor musun? (Şubede bağlı çekici, müdür veya usta bulunmamalıdır.)</p>
+         <div class="subtabs">
+           <button class="btn" data-modal-close="1">Vazgeç</button>
+           <button class="btn danger" data-confirm-sell-branch="1">Şubeyi Sat</button>
+         </div>`,
+        (mBtn, close) => {
+          if (mBtn.dataset.confirmSellBranch) {
+            const res = sellBranch(state, cid);
+            showToast(res.ok ? 'Şube satıldı!' : formatErr(res.error));
+            close();
+            renderHud();
+            renderSheet();
+          }
+        }
+      );
+      return;
+    }
     if (el.id === 'modern-theme-btn') {
       toggleTheme();
       return;
@@ -2267,7 +2789,7 @@ export function mountModernApp(root: HTMLElement): void {
             sound.playDispatch();
             showToast('Serbest sefer başladı!');
           } else {
-            showToast(`Hata: ${res.error}`);
+            showToast(formatErr(res.error));
           }
           renderHud();
           renderSheet();
@@ -2297,7 +2819,7 @@ export function mountModernApp(root: HTMLElement): void {
             sound.playDispatch();
             showToast('Şirket tırı sefere çıktı!');
           } else {
-            showToast(`Hata: ${res.error}`);
+            showToast(formatErr(res.error));
           }
           renderHud();
           renderSheet();
@@ -2324,7 +2846,7 @@ export function mountModernApp(root: HTMLElement): void {
         onConfirm: (pref) => {
           const res = dispatchTractorOnlyJob(state, truckId, job.id, pref);
           if (res.ok) sound.playDispatch();
-          showToast(res.ok ? 'Çekici sefere çıktı!' : `Hata: ${res.error}`);
+          showToast(res.ok ? 'Çekici sefere çıktı!' : formatErr(res.error));
           renderHud();
           renderSheet();
         },
@@ -2334,7 +2856,7 @@ export function mountModernApp(root: HTMLElement): void {
 
     if (el.dataset.acceptContract) {
       const res = acceptContract(state, el.dataset.acceptContract);
-      showToast(res.ok ? 'Kontrat imzalandı!' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Kontrat imzalandı!' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
@@ -2358,7 +2880,7 @@ export function mountModernApp(root: HTMLElement): void {
         onConfirm: (pref) => {
           const res = dispatchContractTrip(state, truckId, cnt.id, pref);
           if (res.ok) sound.playDispatch();
-          showToast(res.ok ? 'Kontrat seferi başladı!' : `Hata: ${res.error}`);
+          showToast(res.ok ? 'Kontrat seferi başladı!' : formatErr(res.error));
           renderHud();
           renderSheet();
         },
@@ -2367,7 +2889,7 @@ export function mountModernApp(root: HTMLElement): void {
     }
     if (el.dataset.enterTender) {
       const res = enterTender(state, el.dataset.enterTender);
-      showToast(res.ok ? 'Büyük ihaleye girildi!' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Büyük ihaleye girildi!' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
@@ -2391,7 +2913,7 @@ export function mountModernApp(root: HTMLElement): void {
         onConfirm: (pref) => {
           const res = dispatchTenderTrip(state, truckId, tnd.id, pref);
           if (res.ok) sound.playDispatch();
-          showToast(res.ok ? 'İhale seferi başladı!' : `Hata: ${res.error}`);
+          showToast(res.ok ? 'İhale seferi başladı!' : formatErr(res.error));
           renderHud();
           renderSheet();
         },
@@ -2408,14 +2930,14 @@ export function mountModernApp(root: HTMLElement): void {
     }
     if (el.dataset.openBranch) {
       const res = openBranch(state, el.dataset.openBranch);
-      showToast(res.ok ? 'Yeni şube açıldı!' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Yeni şube açıldı!' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
     }
     if (el.dataset.upgradeBranch) {
       const res = upgradeBranchGarage(state, el.dataset.upgradeBranch);
-      showToast(res.ok ? 'Garaj yükseltildi!' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Garaj yükseltildi!' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
@@ -2428,7 +2950,7 @@ export function mountModernApp(root: HTMLElement): void {
         showToast('Şube müdürü atandı!');
       } else {
         sound.playAlert();
-        showToast(`Hata: ${res.error}`);
+        showToast(formatErr(res.error));
       }
       renderHud();
       renderSheet();
@@ -2495,21 +3017,21 @@ export function mountModernApp(root: HTMLElement): void {
 
     if (el.dataset.buyTruck) {
       const res = buyTruck(state, el.dataset.buyTruck, ensureDeliveryBranch());
-      showToast(res.ok ? 'Yeni çekici garaja teslim edildi.' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Yeni çekici garaja teslim edildi.' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
     }
     if (el.dataset.buyTrailerUsed) {
       const res = buyTrailer(state, el.dataset.buyTrailerUsed as TrailerType, ensureDeliveryBranch(), true);
-      showToast(res.ok ? '2. El dorse garaja teslim edildi.' : `Hata: ${res.error}`);
+      showToast(res.ok ? '2. El dorse garaja teslim edildi.' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
     }
     if (el.dataset.buyTrailer) {
       const res = buyTrailer(state, el.dataset.buyTrailer as TrailerType, ensureDeliveryBranch(), false);
-      showToast(res.ok ? 'Yeni dorse garaja teslim edildi.' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Yeni dorse garaja teslim edildi.' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
@@ -2522,14 +3044,14 @@ export function mountModernApp(root: HTMLElement): void {
     }
     if (el.dataset.hireDriverCand) {
       const res = hireDriver(state, ensureDeliveryBranch(), el.dataset.hireDriverCand);
-      showToast(res.ok ? 'Yeni şoför işe alındı.' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Yeni şoför işe alındı.' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
     }
     if (el.dataset.hireDriver) {
       const res = hireDriver(state, ensureDeliveryBranch());
-      showToast(res.ok ? 'Yeni şoför işe alındı.' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Yeni şoför işe alındı.' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
@@ -2539,7 +3061,7 @@ export function mountModernApp(root: HTMLElement): void {
       const sel = document.getElementById(`sel-trailer-${el.dataset.attachSelectTruck}`) as HTMLSelectElement | null;
       if (sel?.value) {
         const res = attachTrailer(state, el.dataset.attachSelectTruck, sel.value);
-        showToast(res.ok ? 'Dorse bağlandı.' : `Hata: ${res.error}`);
+        showToast(res.ok ? 'Dorse bağlandı.' : formatErr(res.error));
         renderSheet();
       }
       return;
@@ -2548,7 +3070,7 @@ export function mountModernApp(root: HTMLElement): void {
       const sel = document.getElementById(`sel-driver-${el.dataset.assignSelectTruck}`) as HTMLSelectElement | null;
       if (sel?.value) {
         const res = assignDriver(state, el.dataset.assignSelectTruck, sel.value);
-        showToast(res.ok ? 'Şoför atandı.' : `Hata: ${res.error}`);
+        showToast(res.ok ? 'Şoför atandı.' : formatErr(res.error));
         renderSheet();
       }
       return;
@@ -2565,21 +3087,21 @@ export function mountModernApp(root: HTMLElement): void {
     }
     if (el.dataset.deadheadTruck && el.dataset.dest) {
       const res = dispatchDeadhead(state, el.dataset.deadheadTruck, el.dataset.dest);
-      showToast(res.ok ? 'Boş nakil başladı.' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Boş nakil başladı.' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
     }
     if (el.dataset.transferDriver && el.dataset.dest) {
       const res = transferDriver(state, el.dataset.transferDriver, el.dataset.dest);
-      showToast(res.ok ? 'Şoför transferi başladı.' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Şoför transferi başladı.' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
     }
     if (el.dataset.trainDriver && el.dataset.cert) {
       const res = trainDriver(state, el.dataset.trainDriver, el.dataset.cert as DriverCert);
-      showToast(res.ok ? 'Belge alındı!' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Belge alındı!' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
@@ -2587,21 +3109,21 @@ export function mountModernApp(root: HTMLElement): void {
 
     if (el.dataset.takeLoan) {
       const res = takeLoan(state, el.dataset.takeLoan as LoanPackageId);
-      showToast(res.ok ? 'Kredi hesabına yatırıldı!' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Kredi hesabına yatırıldı!' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
     }
     if (el.dataset.repayLoan) {
       const res = repayLoanEarly(state, el.dataset.repayLoan);
-      showToast(res.ok ? 'Kredi erken kapatıldı!' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Kredi erken kapatıldı!' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
     }
     if (el.dataset.payOverdueLoan) {
       const res = payOverdueLoanInstallment(state, el.dataset.payOverdueLoan);
-      showToast(res.ok ? 'Geciken taksit ödendi!' : `Hata: ${res.error}`);
+      showToast(res.ok ? 'Geciken taksit ödendi!' : formatErr(res.error));
       renderHud();
       renderSheet();
       return;
@@ -2641,13 +3163,24 @@ export function mountModernApp(root: HTMLElement): void {
       return;
     }
     if (el.dataset.newGame) {
-      const mode = el.dataset.newGame === 'test' ? 'test' : 'career';
+      const mode: GameMode =
+        el.dataset.newGame === 'test'
+          ? 'test'
+          : el.dataset.newGame === 'realistic'
+            ? 'realistic'
+            : 'career';
       state = createInitialState(Date.now() % 100000, mode);
       selectedCityId = state.drivers['player'].cityId;
       mapRenderer.setSelectedCity(selectedCityId);
       renderHud();
       renderSheet();
-      showToast(mode === 'test' ? '🧪 Test Modu başlatıldı (100M ₺).' : 'Yeni Kariyer başlatıldı.');
+      showToast(
+        mode === 'test'
+          ? '🧪 Test Modu başlatıldı (100M ₺).'
+          : mode === 'realistic'
+            ? '🧭 Gerçekçi Mod başlatıldı!'
+            : 'Yeni Kariyer başlatıldı.'
+      );
     }
   });
 
@@ -2719,10 +3252,18 @@ export function mountModernApp(root: HTMLElement): void {
         sound.playAlert();
       }
 
-      const currentWeek = Math.floor(state.calendar.totalHours / (24 * 7));
-      if (currentWeek > lastAutoSaveWeek) {
-        lastAutoSaveWeek = currentWeek;
-        void triggerAutoSave();
+      if (state.autoSaveEnabled !== false) {
+        const freq = state.autoSaveFrequency ?? 'weekly';
+        const marker =
+          freq === 'daily'
+            ? Math.floor(state.calendar.totalHours / 24)
+            : freq === 'monthly'
+              ? state.calendar.year * 12 + state.calendar.month
+              : Math.floor(state.calendar.totalHours / (24 * 7));
+        if (marker > lastAutoSaveMarker) {
+          lastAutoSaveMarker = marker;
+          void triggerAutoSave();
+        }
       }
     }
 
@@ -2746,6 +3287,9 @@ export function mountModernApp(root: HTMLElement): void {
 
   void refreshSaveList();
   renderHud();
+  if (localStorage.getItem('al_guide_seen_v2') !== '1') {
+    openHowToPlayGuide();
+  }
   if (new URLSearchParams(window.location.search).get('editor') === '1') {
     toggleMapEditor(true);
   }

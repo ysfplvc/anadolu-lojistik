@@ -3,7 +3,6 @@ import { MANAGER_NAMES, TENDER_TEMPLATE_MAP } from '../data/competition';
 import {
   calculateDriverTripBonus,
   DRIVER_CERT_MAP,
-  DRIVER_NAMES,
   ECONOMY,
   GARAGE_LEVELS,
   LOAN_PACKAGE_MAP,
@@ -15,18 +14,59 @@ import { TRAILER_MODEL_MAP, TRUCK_MODEL_MAP } from '../data/fleet';
 import { pushNotification } from './analytics';
 import { nextRandom, pickOne } from './rng';
 import { findRoute } from './routing';
-import { CERT_REQUIRED_LEVEL, refreshDriverMarket, refreshManagerMarket } from './market';
+import { pickFullPersonName, refreshDriverMarket, refreshManagerMarket, refreshMechanicMarket } from './market';
 import type {
   ActionResult,
   ActiveTrip,
+  Driver,
   DriverCert,
   GameState,
   GarageLevel,
   LoanPackageId,
+  MaintenancePreference,
   ManagerMode,
   RoutePreference,
   TrailerType,
 } from './types';
+
+/**
+ * İşe başlanan günün haftalık dönümünde (+168 saat) şoförün haftalık 45 saatlik kotasını sıfırlar.
+ */
+export function syncDriverWeeklyReset(state: GameState, driver: Driver): void {
+  if (
+    driver.weekAnchorTotalHours != null &&
+    state.calendar.totalHours >= driver.weekAnchorTotalHours + 24 * 7
+  ) {
+    driver.weeklyDriveHours = 0;
+    driver.weekAnchorTotalHours = null;
+  }
+}
+
+/**
+ * Şoförün belirtilen tahmini sürüş süresine sahip işi alıp alamayacağını (aylık izin + 45s haftalık sınır) kontrol eder.
+ */
+export function canDriverTakeTripHours(
+  state: GameState,
+  driver: Driver,
+  estimatedDriveHours: number
+): ActionResult {
+  syncDriverWeeklyReset(state, driver);
+  if ((driver.leaveHoursRemaining ?? 0) > 0) {
+    return { ok: false, error: 'driver_on_leave' };
+  }
+  const usedWeekly = driver.weeklyDriveHours ?? 0;
+  if (usedWeekly + estimatedDriveHours > ECONOMY.tachographWeeklyMaxHours + 0.01) {
+    return { ok: false, error: 'exceeds_weekly_hours' };
+  }
+  return { ok: true };
+}
+
+function markDriverWeekStarted(state: GameState, driver: Driver): void {
+  syncDriverWeeklyReset(state, driver);
+  if (driver.weekAnchorTotalHours == null) {
+    driver.weekAnchorTotalHours = Math.floor(state.calendar.totalHours / 24) * 24;
+  }
+}
 
 const DRIVER_COLORS = [
   '#f97316',
@@ -106,9 +146,14 @@ export function startFreelanceJob(
 
   const route = findRoute(job.originCityId, job.destCityId, getClosedRoadIds(state), {
     preference: routePreference,
+    isRealistic: state.gameMode === 'realistic',
     roadEvents: state.roadEvents,
   });
   if (!route) return { ok: false, error: 'route_not_found' };
+
+  const hoursCheck = canDriverTakeTripHours(state, player, route.estimatedHours);
+  if (!hoursCheck.ok) return hoursCheck;
+  markDriverWeekStarted(state, player);
 
   const seasonSpeed = SEASON_MULTIPLIERS[state.calendar.season].speed;
   const tripId = nextId(state, 'trip');
@@ -211,8 +256,11 @@ export function buyTruck(state: GameState, modelId: string, deliveryCityId: stri
 
   state.money -= model.price;
   const id = nextId(state, 'trk');
+  const fleetNumber = state.nextTruckNumber ?? Object.keys(state.trucks).length + 1;
+  state.nextTruckNumber = fleetNumber + 1;
   state.trucks[id] = {
     id,
+    fleetNumber,
     modelId,
     cityId: deliveryCityId,
     homeBranchCityId: deliveryCityId,
@@ -220,7 +268,7 @@ export function buyTruck(state: GameState, modelId: string, deliveryCityId: stri
     driverId: null,
     activeTripId: null,
     km: 0,
-    condition: 100,
+    condition: model.isUsed ? 78 : 100,
   };
   updateCareerStage(state);
   return { ok: true, createdId: id };
@@ -240,11 +288,15 @@ export function buyTrailer(
 
   state.money -= cost;
   const id = nextId(state, 'trl');
+  const fleetNumber = state.nextTrailerNumber ?? Object.keys(state.trailers).length + 1;
+  state.nextTrailerNumber = fleetNumber + 1;
   state.trailers[id] = {
     id,
+    fleetNumber,
     type,
     cityId: deliveryCityId,
     attachedTruckId: null,
+    condition: used ? 80 : 100,
   };
   return { ok: true, createdId: id };
 }
@@ -274,7 +326,7 @@ export function hireDriver(state: GameState, cityId: string, candidateId?: strin
   const driverIdx = Object.keys(state.drivers).length;
   state.drivers[id] = {
     id,
-    name: cand ? cand.name : pickOne(state, DRIVER_NAMES),
+    name: cand ? cand.name : pickFullPersonName(state),
     cityId,
     assignedTruckId: null,
     activeTripId: null,
@@ -303,7 +355,7 @@ export function hireDriver(state: GameState, cityId: string, candidateId?: strin
 
 /**
  * Şoföre uzmanlık belgesi eğitimi verir (ADR, Frigo, Ağır Nakliye, Ekonomik Sürüş).
- * Şoför gereken deneyim seviyesine ulaştıysa belge ücretsiz açılır.
+ * Tüm şoför belgeleri istisnasız ücretlidir.
  */
 export function trainDriver(state: GameState, driverId: string, cert: DriverCert): ActionResult {
   const driver = state.drivers[driverId];
@@ -311,22 +363,48 @@ export function trainDriver(state: GameState, driverId: string, cert: DriverCert
   if (!driver || !certDef) return { ok: false, error: 'entity_not_found' };
   if (driver.certifications.includes(cert)) return { ok: false, error: 'already_certified' };
 
-  const unlockedByExp = driver.level >= (CERT_REQUIRED_LEVEL[cert] ?? 99);
-  const cost = unlockedByExp ? 0 : certDef.trainingCost;
+  const cost = certDef.trainingCost;
   if (state.money < cost) return { ok: false, error: 'insufficient_funds' };
 
-  if (cost > 0) {
-    state.money -= cost;
-    state.stats.totalUpkeepCost += cost;
-    state.stats.expenseTrainingAndFees = (state.stats.expenseTrainingAndFees ?? 0) + cost;
-    state.currentMonthExpenses += cost;
-  }
+  state.money -= cost;
+  state.stats.totalUpkeepCost += cost;
+  state.stats.expenseTrainingAndFees = (state.stats.expenseTrainingAndFees ?? 0) + cost;
+  state.currentMonthExpenses += cost;
   driver.certifications.push(cert);
   pushNotification(
     state,
     'info',
     'Şoför Belgesi Alındı',
-    `${driver.name} ${unlockedByExp ? 'deneyimi sayesinde ' : ''}${certDef.name} belgesini aldı.`
+    `${driver.name} ${certDef.name} belgesini aldı (${cost.toLocaleString('tr-TR')} ₺).`
+  );
+  return { ok: true };
+}
+
+/**
+ * İşçi şoförü işten çıkarır (1 yıllık maaş tazminatı kesilir).
+ */
+export function fireDriver(state: GameState, driverId: string): ActionResult {
+  const driver = state.drivers[driverId];
+  if (!driver) return { ok: false, error: 'entity_not_found' };
+  if (driver.isPlayer) return { ok: false, error: 'cannot_fire_player' };
+  if (driver.activeTripId) return { ok: false, error: 'driver_busy' };
+
+  const severance = driver.monthlySalary * 12;
+  if (state.money < severance) return { ok: false, error: 'insufficient_funds' };
+
+  if (driver.assignedTruckId && state.trucks[driver.assignedTruckId]) {
+    state.trucks[driver.assignedTruckId].driverId = null;
+  }
+  state.money -= severance;
+  state.stats.totalSalaryCost += severance;
+  state.stats.expenseDriverSalary = (state.stats.expenseDriverSalary ?? 0) + severance;
+  state.currentMonthExpenses += severance;
+  delete state.drivers[driverId];
+  pushNotification(
+    state,
+    'warning',
+    'Şoför İşten Çıkarıldı',
+    `${driver.name} işten çıkarıldı. 1 yıllık tazminat ödendi: ${severance.toLocaleString('tr-TR')} ₺.`
   );
   return { ok: true };
 }
@@ -430,9 +508,15 @@ export function dispatchCargoJob(
     preference: routePreference,
     fuelCostPerKm,
     truckMaxSpeedKmh: 84 * model.speedBonus,
+    truckHp: model.hp,
+    isRealistic: state.gameMode === 'realistic',
     roadEvents: state.roadEvents,
   });
   if (!route) return { ok: false, error: 'route_not_found' };
+
+  const hoursCheck = canDriverTakeTripHours(state, driver, route.estimatedHours);
+  if (!hoursCheck.ok) return hoursCheck;
+  markDriverWeekStarted(state, driver);
 
   const tripId = nextId(state, 'trip');
   const trip: ActiveTrip = {
@@ -508,9 +592,15 @@ export function dispatchTractorOnlyJob(
     preference: routePreference,
     fuelCostPerKm,
     truckMaxSpeedKmh: 84 * model.speedBonus,
+    truckHp: model.hp,
+    isRealistic: state.gameMode === 'realistic',
     roadEvents: state.roadEvents,
   });
   if (!route) return { ok: false, error: 'route_not_found' };
+
+  const hoursCheck = canDriverTakeTripHours(state, driver, route.estimatedHours);
+  if (!hoursCheck.ok) return hoursCheck;
+  markDriverWeekStarted(state, driver);
 
   const tripId = nextId(state, 'trip');
   const trip: ActiveTrip = {
@@ -635,9 +725,15 @@ export function dispatchContractTrip(
     preference: routePreference,
     fuelCostPerKm,
     truckMaxSpeedKmh: 84 * model.speedBonus,
+    truckHp: model.hp,
+    isRealistic: state.gameMode === 'realistic',
     roadEvents: state.roadEvents,
   });
   if (!route) return { ok: false, error: 'route_not_found' };
+
+  const hoursCheck = canDriverTakeTripHours(state, driver, route.estimatedHours);
+  if (!hoursCheck.ok) return hoursCheck;
+  markDriverWeekStarted(state, driver);
 
   const tripId = nextId(state, 'trip');
   const trip: ActiveTrip = {
@@ -941,9 +1037,210 @@ export function setBranchRoutePreference(
 export function fireBranchManager(state: GameState, cityId: string): ActionResult {
   const branch = state.branches[cityId];
   if (!branch || !branch.managerId) return { ok: false, error: 'no_manager' };
+  const severance = (branch.managerSalary ?? ECONOMY.branchManagerMonthlySalary) * 12;
+  if (state.money < severance) return { ok: false, error: 'insufficient_funds' };
+
+  const oldName = branch.managerName ?? 'Müdür';
+  state.money -= severance;
+  state.stats.totalSalaryCost += severance;
+  state.stats.expenseManagerSalary = (state.stats.expenseManagerSalary ?? 0) + severance;
+  state.currentMonthExpenses += severance;
+
   branch.managerId = null;
   branch.managerName = null;
   branch.managerMode = 'paused';
+  branch.managePlayerDriver = false;
+  pushNotification(
+    state,
+    'warning',
+    'Şube Müdürü Görevden Alındı',
+    `${oldName} görevden alındı. 1 yıllık tazminat ödendi: ${severance.toLocaleString('tr-TR')} ₺.`
+  );
+  return { ok: true };
+}
+
+export function setBranchMaintenancePreference(
+  state: GameState,
+  cityId: string,
+  pref: MaintenancePreference
+): ActionResult {
+  const branch = state.branches[cityId];
+  if (!branch) return { ok: false, error: 'no_branch_in_city' };
+  branch.maintenancePreference = pref;
+  return { ok: true };
+}
+
+export function setGlobalMaintenancePreference(
+  state: GameState,
+  pref: MaintenancePreference
+): ActionResult {
+  state.maintenancePreference = pref;
+  return { ok: true };
+}
+
+export function buildBranchWorkshop(state: GameState, cityId: string): ActionResult {
+  const branch = state.branches[cityId];
+  if (!branch) return { ok: false, error: 'no_branch_in_city' };
+  if (branch.garageLevel < 3) return { ok: false, error: 'requires_garage_level_3' };
+  if (branch.hasWorkshop) return { ok: false, error: 'workshop_already_built' };
+  if (state.money < ECONOMY.workshopBuildCost) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= ECONOMY.workshopBuildCost;
+  branch.hasWorkshop = true;
+  pushNotification(
+    state,
+    'info',
+    'Tamirhane Kuruldu',
+    `${CITY_MAP[cityId]?.name ?? cityId} şubesine özel tamirhane kuruldu (bakım maliyeti %80 düştü).`
+  );
+  return { ok: true };
+}
+
+export function hireBranchMechanic(
+  state: GameState,
+  cityId: string,
+  candidateId?: string
+): ActionResult {
+  const branch = state.branches[cityId];
+  if (!branch) return { ok: false, error: 'no_branch_in_city' };
+  if (!branch.hasWorkshop) return { ok: false, error: 'requires_workshop' };
+  if (branch.mechanicId) return { ok: false, error: 'mechanic_already_hired' };
+
+  const cand = candidateId
+    ? (state.mechanicMarket ?? []).find((c) => c.id === candidateId)
+    : (state.mechanicMarket ?? [])[0];
+  const hireFee = cand ? cand.hireFee : 30000;
+  if (state.money < hireFee) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= hireFee;
+  state.stats.totalUpkeepCost += hireFee;
+  state.stats.expenseTrainingAndFees = (state.stats.expenseTrainingAndFees ?? 0) + hireFee;
+  state.currentMonthExpenses += hireFee;
+
+  branch.mechanicId = nextId(state, 'mech');
+  branch.mechanicName = cand ? cand.name : `${pickFullPersonName(state)} Usta`;
+  branch.mechanicLevel = cand ? cand.level : 1;
+  branch.mechanicSkillDiscountPct = cand ? cand.skillDiscountPct : 15;
+  branch.mechanicSpeedBonusPct = cand ? cand.speedBonusPct : 20;
+  branch.mechanicSalary = cand ? cand.monthlySalary : 38000;
+
+  if (cand && state.mechanicMarket) {
+    state.mechanicMarket = state.mechanicMarket.filter((c) => c.id !== cand.id);
+    if (state.mechanicMarket.length === 0) refreshMechanicMarket(state);
+  }
+  pushNotification(
+    state,
+    'info',
+    'Makine Ustası İşe Alındı',
+    `${CITY_MAP[cityId]?.name ?? cityId} tamirhanesine ${branch.mechanicName} (Sv.${branch.mechanicLevel}) atandı.`
+  );
+  return { ok: true };
+}
+
+export function fireBranchMechanic(state: GameState, cityId: string): ActionResult {
+  const branch = state.branches[cityId];
+  if (!branch || !branch.mechanicId) return { ok: false, error: 'no_mechanic' };
+  const severance = (branch.mechanicSalary ?? 38000) * 12;
+  if (state.money < severance) return { ok: false, error: 'insufficient_funds' };
+
+  state.money -= severance;
+  state.stats.totalSalaryCost += severance;
+  state.stats.expenseManagerSalary = (state.stats.expenseManagerSalary ?? 0) + severance;
+  state.currentMonthExpenses += severance;
+
+  const oldName = branch.mechanicName ?? 'Makine Ustası';
+  branch.mechanicId = null;
+  branch.mechanicName = null;
+  branch.mechanicLevel = undefined;
+  branch.mechanicSkillDiscountPct = undefined;
+  branch.mechanicSpeedBonusPct = undefined;
+  branch.mechanicSalary = undefined;
+  pushNotification(
+    state,
+    'warning',
+    'Makine Ustası İşten Çıkarıldı',
+    `${oldName} işten çıkarıldı. 1 yıllık tazminat ödendi: ${severance.toLocaleString('tr-TR')} ₺.`
+  );
+  return { ok: true };
+}
+
+export function computeRepairCost(
+  state: GameState,
+  currentCondition: number,
+  cityId: string
+): { cost: number; isOwnWorkshop: boolean; discountPct: number } {
+  const missing = Math.max(0, 100 - currentCondition);
+  if (missing <= 0) return { cost: 0, isOwnWorkshop: false, discountPct: 0 };
+  const externalCost = missing * ECONOMY.externalRepairCostPerPct;
+  const branch = state.branches[cityId];
+  if (branch?.hasWorkshop) {
+    const mechDisc = branch.mechanicId ? (branch.mechanicSkillDiscountPct ?? 0) : 0;
+    const cost = Math.round(externalCost * ECONOMY.workshopRepairBaseFactor * (1 - mechDisc / 100));
+    const totalDiscPct = Math.round((1 - cost / Math.max(1, externalCost)) * 100);
+    return { cost, isOwnWorkshop: true, discountPct: totalDiscPct };
+  }
+  return { cost: Math.round(externalCost), isOwnWorkshop: false, discountPct: 0 };
+}
+
+export function repairTruck(state: GameState, truckId: string): ActionResult {
+  const truck = state.trucks[truckId];
+  if (!truck) return { ok: false, error: 'entity_not_found' };
+  if (truck.activeTripId) return { ok: false, error: 'truck_busy' };
+  if (truck.condition >= 99.5) return { ok: false, error: 'already_full_condition' };
+
+  const { cost } = computeRepairCost(state, truck.condition, truck.cityId);
+  if (state.money < cost) return { ok: false, error: 'insufficient_funds' };
+  state.money -= cost;
+  state.stats.totalUpkeepCost += cost;
+  state.stats.expenseMaintenance = (state.stats.expenseMaintenance ?? 0) + cost;
+  state.currentMonthExpenses += cost;
+  truck.condition = 100;
+  return { ok: true };
+}
+
+export function repairTrailer(state: GameState, trailerId: string): ActionResult {
+  const trl = state.trailers[trailerId];
+  if (!trl) return { ok: false, error: 'entity_not_found' };
+  if (trl.attachedTruckId && state.trucks[trl.attachedTruckId]?.activeTripId) {
+    return { ok: false, error: 'truck_busy' };
+  }
+  const curCond = trl.condition ?? 100;
+  if (curCond >= 99.5) return { ok: false, error: 'already_full_condition' };
+
+  const { cost } = computeRepairCost(state, curCond, trl.cityId);
+  const trailerCost = Math.round(cost * 0.65);
+  if (state.money < trailerCost) return { ok: false, error: 'insufficient_funds' };
+  state.money -= trailerCost;
+  state.stats.totalUpkeepCost += trailerCost;
+  state.stats.expenseMaintenance = (state.stats.expenseMaintenance ?? 0) + trailerCost;
+  state.currentMonthExpenses += trailerCost;
+  trl.condition = 100;
+  return { ok: true };
+}
+
+export function sellBranch(state: GameState, cityId: string): ActionResult {
+  const branch = state.branches[cityId];
+  if (!branch) return { ok: false, error: 'no_branch_in_city' };
+  if (branch.isHq) return { ok: false, error: 'cannot_sell_hq' };
+
+  const assignedTrucks = Object.values(state.trucks).filter((t) => t.homeBranchCityId === cityId);
+  if (assignedTrucks.length > 0) return { ok: false, error: 'branch_has_trucks' };
+  if (branch.managerId || branch.mechanicId) return { ok: false, error: 'branch_has_staff' };
+
+  let invested = ECONOMY.branchOpenCost;
+  if (branch.garageLevel >= 2) invested += GARAGE_LEVELS[2].upgradeCost;
+  if (branch.garageLevel >= 3) invested += GARAGE_LEVELS[3].upgradeCost;
+  if (branch.hasWorkshop) invested += ECONOMY.workshopBuildCost;
+
+  const refund = Math.round(invested * ECONOMY.branchSellRefundRate);
+  state.money += refund;
+  delete state.branches[cityId];
+  pushNotification(
+    state,
+    'info',
+    'Şube Satıldı',
+    `${CITY_MAP[cityId]?.name ?? cityId} şubesi satıldı (+${refund.toLocaleString('tr-TR')} ₺).`
+  );
   return { ok: true };
 }
 
@@ -1057,9 +1354,15 @@ export function dispatchTenderTrip(
     preference: routePreference,
     fuelCostPerKm,
     truckMaxSpeedKmh: 84 * model.speedBonus,
+    truckHp: model.hp,
+    isRealistic: state.gameMode === 'realistic',
     roadEvents: state.roadEvents,
   });
   if (!route) return { ok: false, error: 'route_not_found' };
+
+  const hoursCheck = canDriverTakeTripHours(state, driver, route.estimatedHours);
+  if (!hoursCheck.ok) return hoursCheck;
+  markDriverWeekStarted(state, driver);
 
   const tripId = nextId(state, 'trip');
   const trip: ActiveTrip = {

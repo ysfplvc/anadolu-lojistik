@@ -1,6 +1,14 @@
 import { CITIES, CITY_MAP } from '../data/cities';
 import { MANAGER_NAMES } from '../data/competition';
-import { BORDER_CARGO_NAMES, CARGO_NAMES, CONTRACT_CLIENTS, DRIVER_NAMES, ECONOMY, SEASON_MULTIPLIERS } from '../data/economy';
+import {
+  BORDER_CARGO_NAMES,
+  CARGO_NAMES,
+  CONTRACT_CLIENTS,
+  DRIVER_FIRST_NAMES,
+  DRIVER_LAST_NAMES,
+  ECONOMY,
+  SEASON_MULTIPLIERS,
+} from '../data/economy';
 import { TRAILER_MODEL_MAP } from '../data/fleet';
 import { nextRandom, pickOne, randomInt } from './rng';
 import { findRoute } from './routing';
@@ -11,6 +19,7 @@ import type {
   GameState,
   ManagerBonusType,
   ManagerCandidate,
+  MechanicCandidate,
   SpotJob,
 } from './types';
 
@@ -166,6 +175,10 @@ export function generateContractOffer(state: GameState): ContractOffer | null {
   return offer;
 }
 
+export function pickFullPersonName(state: GameState): string {
+  return `${pickOne(state, DRIVER_FIRST_NAMES)} ${pickOne(state, DRIVER_LAST_NAMES)}`;
+}
+
 export function refreshDriverMarket(state: GameState): void {
   const cities = CITIES.filter((c) => !c.isJunction);
   const tiers: Array<{ minLvl: number; maxLvl: number; salaryBase: number; hireBase: number; certs: DriverCert[][] }> = [
@@ -185,7 +198,7 @@ export function refreshDriverMarket(state: GameState): void {
     const salaryJitter = randomInt(state, -1500, 2500);
     list.push({
       id: nextId(state, 'dcnd'),
-      name: pickOne(state, DRIVER_NAMES),
+      name: pickFullPersonName(state),
       cityId: city.id,
       level,
       xp: level > 1 ? randomInt(state, 20, 90) : 0,
@@ -195,6 +208,23 @@ export function refreshDriverMarket(state: GameState): void {
     });
   }
   state.driverMarket = list;
+}
+
+export function refreshMechanicMarket(state: GameState): void {
+  const list: MechanicCandidate[] = [];
+  for (let i = 0; i < 4; i++) {
+    const level = i === 0 ? 1 : i === 1 ? randomInt(state, 1, 2) : i === 2 ? randomInt(state, 2, 3) : randomInt(state, 3, 4);
+    list.push({
+      id: nextId(state, 'mech'),
+      name: `${pickFullPersonName(state)} Usta`,
+      level,
+      skillDiscountPct: 8 + level * 7 + randomInt(state, 0, 3), // %15 - %39 ek indirim
+      speedBonusPct: 12 + level * 12 + randomInt(state, 0, 5), // %24 - %65 daha hızlı bakım
+      monthlySalary: 34000 + level * 9000 + randomInt(state, 0, 2500),
+      hireFee: 25000 + (level - 1) * 22000,
+    });
+  }
+  state.mechanicMarket = list;
 }
 
 export function refreshManagerMarket(state: GameState): void {
@@ -275,5 +305,8 @@ export function refreshMarket(state: GameState): void {
   }
   if (!state.managerMarket || state.managerMarket.length === 0) {
     refreshManagerMarket(state);
+  }
+  if (!state.mechanicMarket || state.mechanicMarket.length === 0) {
+    refreshMechanicMarket(state);
   }
 }

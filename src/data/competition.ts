@@ -20,12 +20,21 @@ export interface TenderTemplateDef {
 
 export const INITIAL_RIVALS: readonly RivalCompany[] = [
   { id: 'riv_marmara', name: 'Marmara Trans A.Ş.', region: 'Marmara', score: 620, monthlyRevenue: 1850000, truckCount: 16 },
+  { id: 'riv_bogazici', name: 'Boğaziçi Ağır Nakliyat', region: 'Marmara', score: 540, monthlyRevenue: 1620000, truckCount: 14 },
   { id: 'riv_ege', name: 'Ege Ekspres Lojistik', region: 'Ege', score: 480, monthlyRevenue: 1420000, truckCount: 12 },
+  { id: 'riv_trakya', name: 'Trakya Uluslararası TIR', region: 'Marmara', score: 445, monthlyRevenue: 1290000, truckCount: 11 },
   { id: 'riv_cukurova', name: 'Çukurova Nakliyat', region: 'Akdeniz', score: 410, monthlyRevenue: 1180000, truckCount: 10 },
+  { id: 'riv_toros', name: 'Toros Soğuk Zincir', region: 'Akdeniz', score: 375, monthlyRevenue: 1090000, truckCount: 9 },
   { id: 'riv_anadolu', name: 'İç Anadolu Filo', region: 'İç Anadolu', score: 340, monthlyRevenue: 980000, truckCount: 9 },
+  { id: 'riv_baskent', name: 'Başkent Kargo & Lojistik', region: 'İç Anadolu', score: 310, monthlyRevenue: 890000, truckCount: 8 },
+  { id: 'riv_menderes', name: 'Menderes Freight', region: 'Ege', score: 285, monthlyRevenue: 820000, truckCount: 8 },
   { id: 'riv_karadeniz', name: 'Karadeniz Kargo', region: 'Karadeniz', score: 260, monthlyRevenue: 760000, truckCount: 7 },
+  { id: 'riv_pontus', name: 'Kuzey Koridor Taşıma', region: 'Karadeniz', score: 235, monthlyRevenue: 690000, truckCount: 6 },
   { id: 'riv_guneydogu', name: 'Fırat Lojistik', region: 'Güneydoğu', score: 210, monthlyRevenue: 640000, truckCount: 6 },
+  { id: 'riv_mezopotamya', name: 'Mezopotamya Transit', region: 'Güneydoğu', score: 185, monthlyRevenue: 560000, truckCount: 5 },
+  { id: 'riv_kapadokya', name: 'Kapadokya Nakliye', region: 'İç Anadolu', score: 165, monthlyRevenue: 500000, truckCount: 5 },
   { id: 'riv_dogu', name: 'Doğu Kervan Taşımacılık', region: 'Doğu Anadolu', score: 150, monthlyRevenue: 450000, truckCount: 4 },
+  { id: 'riv_ararat', name: 'Ağrı Dağı Sınır Ekspres', region: 'Doğu Anadolu', score: 125, monthlyRevenue: 380000, truckCount: 4 },
 ] as const;
 
 export const TENDER_TEMPLATES: readonly TenderTemplateDef[] = [

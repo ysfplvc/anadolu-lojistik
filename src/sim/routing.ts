@@ -17,6 +17,8 @@ export interface RouteOptions {
   preference?: RoutePreference;
   fuelCostPerKm?: number;
   truckMaxSpeedKmh?: number;
+  truckHp?: number;
+  isRealistic?: boolean;
   roadEvents?: Record<string, RoadEvent>;
 }
 
@@ -24,43 +26,50 @@ export interface SegmentPhysics {
   speedKmh: number;
   fuelMultiplier: number;
   tollPerKm: number;
+  slopePct: number;
 }
 
 /**
- * Yol sınıfı (yeşil 90 -> ~83, kırmızı 85 -> ~75, siyah 80 -> 56-60),
- * yönlü rakım eğimi ve dağ geçidi (%50 hız düşüşü) fiziğini hesaplar.
+ * Yol sınıfı (yeşil ~80-90, kırmızı ~70-80, siyah ~60-70 km/s),
+ * motor gücü (HP), yönlü rakım eğimi ve dağ geçidi (%50 hız düşüşü) fiziğini hesaplar.
  */
 export function computeSegmentPhysics(
   road: RoadDef,
   fromCityId: string,
   toCityId: string,
-  truckMaxSpeedKmh = 90
+  truckMaxSpeedKmh = 90,
+  truckHp = 440,
+  isRealistic = false
 ): SegmentPhysics {
+  // 400 HP -> 0.12, 440 HP -> 0.35, 480 HP -> 0.60, 540 HP -> 0.94
+  const hpRatio = Math.max(0, Math.min(1, (truckHp - 380) / 170));
   const baseCruise =
     road.roadClass === 'highway'
-      ? 83
+      ? 80 + hpRatio * 10
       : road.roadClass === 'divided'
-        ? 75
-        : 58; // Siyah tek şeritli yol: 56-60 km/s
+        ? 70 + hpRatio * 10
+        : 60 + hpRatio * 10;
 
-  // Tır hızı her zaman yolun hız sınırından ve çekici limitinden düşük/uyumlu
-  const cappedBase = Math.min(baseCruise, road.speedLimitKmh - 4, truckMaxSpeedKmh);
+  const cappedBase = Math.min(baseCruise, road.speedLimitKmh, truckMaxSpeedKmh + 6);
 
   const elevA = CITY_MAP[fromCityId]?.elevationM ?? 500;
   const elevB = CITY_MAP[toCityId]?.elevationM ?? 500;
   const diffM = elevB - elevA;
+  const distM = Math.max(1000, road.distanceKm * 1000);
+  const slopePct = (diffM / distM) * 100;
 
+  // Güçlü motor (540 HP) eğimde daha az hız kaybeder; Gerçekçi modda eğim etkisi +%25 daha belirgin
+  const powerPenaltyFactor = (1.18 - hpRatio * 0.38) * (isRealistic ? 1.25 : 1.0);
   let speedSlopeFactor = 1.0;
   let fuelSlopeFactor = 1.0;
   if (diffM > 0) {
-    // Tırmanış: hız düşer, yakıt tüketimi artar
-    speedSlopeFactor = Math.max(0.72, 1 - Math.min(0.28, diffM / 2800));
-    fuelSlopeFactor = Math.min(1.38, 1 + diffM / 2200);
+    const rawClimb = Math.min(0.32, (diffM / 2500) * powerPenaltyFactor);
+    speedSlopeFactor = Math.max(0.66, 1 - rawClimb);
+    fuelSlopeFactor = Math.min(1.48, 1 + (diffM / 2000) * powerPenaltyFactor);
   } else if (diffM < 0) {
-    // İniş: yakıt tüketimi azalır, hız hafif rahatlar
     const drop = -diffM;
     speedSlopeFactor = Math.min(1.06, 1 + Math.min(0.06, drop / 4000));
-    fuelSlopeFactor = Math.max(0.78, 1 - Math.min(0.22, drop / 2500));
+    fuelSlopeFactor = Math.max(0.75, 1 - Math.min(0.25, drop / 2400));
   }
 
   // Dağ geçitlerinde seyahat hızı yarı yarıya düşer (%50)
@@ -72,7 +81,7 @@ export function computeSegmentPhysics(
   const fuelMultiplier = fuelSlopeFactor * passFuelFactor;
   const tollPerKm = road.roadClass === 'highway' ? ECONOMY.highwayTollPerKm : 0;
 
-  return { speedKmh, fuelMultiplier, tollPerKm };
+  return { speedKmh, fuelMultiplier, tollPerKm, slopePct };
 }
 
 interface AdjEdge {
@@ -154,7 +163,14 @@ export function findRoute(
       if (visited.has(edge.to)) continue;
       if (hasClosures && closedRoadIds!.has(edge.road.id)) continue;
 
-      const phys = computeSegmentPhysics(edge.road, current, edge.to, truckMaxSpeedKmh);
+      const phys = computeSegmentPhysics(
+        edge.road,
+        current,
+        edge.to,
+        truckMaxSpeedKmh,
+        options?.truckHp ?? 440,
+        Boolean(options?.isRealistic)
+      );
       let eventSpeedFactor = 1.0;
       if (roadEvents) {
         const ev = Object.values(roadEvents).find((e) => e.roadId === edge.road.id);

@@ -10,7 +10,9 @@ export type FuelTrend = 'rising' | 'stable' | 'falling';
 export type RoadEventStatus = 'warning' | 'slow' | 'closed';
 export type ManagerMode = 'contracts_first' | 'autonomous' | 'paused';
 export type RoutePreference = 'fastest' | 'economic';
-export type GameMode = 'career' | 'test';
+export type GameMode = 'career' | 'test' | 'realistic';
+export type AutoSaveFrequency = 'daily' | 'weekly' | 'monthly';
+export type MaintenancePreference = 'auto_drop_city' | 'own_workshop';
 
 export interface CalendarState {
   year: number;
@@ -106,6 +108,7 @@ export interface ActiveTrip {
 
 export interface Truck {
   id: string;
+  fleetNumber?: number;
   modelId: string;
   cityId: string;
   homeBranchCityId: string;
@@ -114,13 +117,16 @@ export interface Truck {
   activeTripId: string | null;
   km: number;
   condition: number;
+  repairHoursRemaining?: number;
 }
 
 export interface Trailer {
   id: string;
+  fleetNumber?: number;
   type: TrailerType;
   cityId: string;
   attachedTruckId: string | null;
+  condition?: number;
 }
 
 export type ManagerBonusType = 'fuel_saver' | 'freight_boost' | 'maint_saver' | 'fast_loading';
@@ -157,6 +163,16 @@ export interface ManagerCandidate {
   hireFee: number;
 }
 
+export interface MechanicCandidate {
+  id: string;
+  name: string;
+  level: number;
+  skillDiscountPct: number;
+  speedBonusPct: number;
+  monthlySalary: number;
+  hireFee: number;
+}
+
 export interface Driver {
   id: string;
   name: string;
@@ -174,8 +190,12 @@ export interface Driver {
   totalTollCost?: number;
   recentTrips?: DriverRecentTrip[];
   isPlayer: boolean;
-  driveHoursSinceRest: number; // 0 - 9 saat
-  restHoursRemaining: number;  // >0 ise zorunlu dinlenmede
+  driveHoursSinceRest: number; // 0 - 9 saat (günlük)
+  restHoursRemaining: number;  // >0 ise zorunlu uyku molasında
+  weeklyDriveHours?: number;   // 0 - 45 saat (haftalık)
+  weekAnchorTotalHours?: number | null; // Haftalık dönüm başlangıç saati
+  leaveHoursRemaining?: number; // >0 ise aylık izinde
+  monthlyLeaveTakenMonth?: number; // year * 12 + month
   certifications: DriverCert[];
 }
 
@@ -187,12 +207,20 @@ export interface Branch {
   managerName: string | null;
   managerMode: ManagerMode;
   routePreference?: RoutePreference;
+  maintenancePreference?: MaintenancePreference;
   managerLevel?: number;
   managerXp?: number;
   managerBonusType?: ManagerBonusType;
   managerBonusPct?: number;
   managerSalary?: number;
   managePlayerDriver?: boolean;
+  hasWorkshop?: boolean;
+  mechanicId?: string | null;
+  mechanicName?: string | null;
+  mechanicLevel?: number;
+  mechanicSkillDiscountPct?: number;
+  mechanicSpeedBonusPct?: number;
+  mechanicSalary?: number;
 }
 
 export interface RivalCompany {
@@ -352,6 +380,12 @@ export interface GameState {
   activeTrips: Record<string, ActiveTrip>;
   driverMarket?: DriverCandidate[];
   managerMarket?: ManagerCandidate[];
+  mechanicMarket?: MechanicCandidate[];
+  autoSaveEnabled?: boolean;
+  autoSaveFrequency?: AutoSaveFrequency;
+  maintenancePreference?: MaintenancePreference;
+  nextTruckNumber?: number;
+  nextTrailerNumber?: number;
   stats: EconomyStats;
 }
 

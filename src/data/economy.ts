@@ -29,32 +29,32 @@ export interface LoanPackageDef {
 export const LOAN_PACKAGES: readonly LoanPackageDef[] = [
   {
     id: 'small_business',
-    name: 'Esnaf / İlk Çekici Kredisi',
+    name: '1. Seviye — Esnaf / İlk Çekici Kredisi',
     principal: 1500000,
     termMonths: 30,
-    annualInterestRate: 0.24,
+    annualInterestRate: 0.36,
     minCreditScore: 55,
-    minReputation: 6,
+    minReputation: 30,
     requiresCompany: false,
   },
   {
     id: 'fleet_expansion',
-    name: 'Filo Genişletme Kredisi',
+    name: '2. Seviye — Filo Genişletme Kredisi',
     principal: 3500000,
     termMonths: 36,
-    annualInterestRate: 0.22,
-    minCreditScore: 65,
-    minReputation: 20,
+    annualInterestRate: 0.32,
+    minCreditScore: 75,
+    minReputation: 50,
     requiresCompany: true,
   },
   {
     id: 'logistics_investment',
-    name: 'Lojistik Yatırım Kredisi',
+    name: '3. Seviye — Lojistik Yatırım Kredisi',
     principal: 6500000,
     termMonths: 48,
-    annualInterestRate: 0.20,
-    minCreditScore: 75,
-    minReputation: 45,
+    annualInterestRate: 0.28,
+    minCreditScore: 85,
+    minReputation: 70,
     requiresCompany: true,
   },
 ] as const;
@@ -124,6 +124,12 @@ export const ECONOMY = {
   ecoFuelSavingsRate: 0.08,
   tachographMaxDriveHours: 9,
   tachographRestHours: 7,
+  tachographWeeklyMaxHours: 45,
+  monthlyLeaveHours: 72,
+  workshopBuildCost: 12000000,
+  externalRepairCostPerPct: 1800,
+  workshopRepairBaseFactor: 0.2,
+  branchSellRefundRate: 0.65,
   driverTransferCostBase: 1400,
   driverTransferCostPerKm: 2.2,
   driverTransferSpeedKmh: 75,
@@ -180,21 +186,24 @@ export const BORDER_CARGO_NAMES: Record<TrailerType, readonly string[]> = {
   lowbed: ['Sınır Proje Ağır Ekipman', 'İhracat İş Makinesi'],
 };
 
-export const DRIVER_NAMES: readonly string[] = [
-  'Mehmet Yılmaz',
-  'Ahmet Kaya',
-  'Mustafa Demir',
-  'Hasan Çelik',
-  'Hüseyin Şahin',
-  'İbrahim Yıldız',
-  'Osman Arslan',
-  'Murat Aydın',
-  'Ramazan Öztürk',
-  'Kemal Doğan',
-  'Serkan Kılıç',
-  'Emre Aslan',
-  'Burak Çetin',
-  'Gökhan Koç',
-  'Volkan Kurt',
-  'Selim Özdemir',
+export const DRIVER_FIRST_NAMES: readonly string[] = [
+  'Mehmet', 'Ahmet', 'Mustafa', 'Hasan', 'Hüseyin', 'İbrahim', 'Osman', 'Murat',
+  'Ramazan', 'Kemal', 'Serkan', 'Emre', 'Burak', 'Gökhan', 'Volkan', 'Selim',
+  'Yusuf', 'Ömer', 'Ali', 'İsmail', 'Süleyman', 'Kadir', 'Fatih', 'Hakan',
+  'Erkan', 'Sinan', 'Onur', 'Uğur', 'Barış', 'Cem', 'Tolga', 'Okan',
+  'Metin', 'Orhan', 'Cengiz', 'Recep', 'Turgut', 'Bülent', 'Yalçın', 'Adem',
+  'Salih', 'Halil', 'Bekir', 'Tuncay', 'Alper', 'Kerem', 'Taner', 'Zafer',
 ];
+
+export const DRIVER_LAST_NAMES: readonly string[] = [
+  'Yılmaz', 'Kaya', 'Demir', 'Çelik', 'Şahin', 'Yıldız', 'Arslan', 'Aydın',
+  'Öztürk', 'Doğan', 'Kılıç', 'Aslan', 'Çetin', 'Koç', 'Kurt', 'Özdemir',
+  'Polat', 'Şimşek', 'Korkmaz', 'Çakır', 'Yalçın', 'Taş', 'Aksoy', 'Güneş',
+  'Karaca', 'Erdoğan', 'Bulut', 'Keskin', 'Ünal', 'Turan', 'Güler', 'Avcı',
+  'Kaplan', 'Sarı', 'Bozkurt', 'Tekin', 'Baysal', 'Karataş', 'Duman', 'Eren',
+  'Uysal', 'Yüksel', 'Altun', 'Güven', 'Başaran', 'Özer', 'Sezer', 'Toprak',
+];
+
+export const DRIVER_NAMES: readonly string[] = DRIVER_FIRST_NAMES.flatMap((first, i) =>
+  DRIVER_LAST_NAMES.slice(0, 8).map((_, j) => `${first} ${DRIVER_LAST_NAMES[(i * 7 + j * 5) % DRIVER_LAST_NAMES.length]}`)
+);

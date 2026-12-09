@@ -68,6 +68,9 @@ export function migrateState(raw: GameState): GameState {
     history: Array.isArray(raw.history) ? raw.history : [],
     notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
     autoPauseOnCritical: typeof raw.autoPauseOnCritical === 'boolean' ? raw.autoPauseOnCritical : true,
+    autoSaveEnabled: typeof raw.autoSaveEnabled === 'boolean' ? raw.autoSaveEnabled : true,
+    autoSaveFrequency: raw.autoSaveFrequency ?? 'weekly',
+    maintenancePreference: raw.maintenancePreference ?? 'auto_drop_city',
     lastCriticalAlertIds: Array.isArray(raw.lastCriticalAlertIds) ? raw.lastCriticalAlertIds : [],
     stats: {
       ...raw.stats,
@@ -83,15 +86,29 @@ export function migrateState(raw: GameState): GameState {
     if (!br.managerMode) br.managerMode = 'contracts_first';
   }
 
+  let tNum = 1;
   for (const trk of Object.values(migrated.trucks)) {
     if (!trk.homeBranchCityId) {
       trk.homeBranchCityId = migrated.hqCityId ?? trk.cityId;
     }
+    if (typeof trk.fleetNumber !== 'number') trk.fleetNumber = tNum;
+    tNum = Math.max(tNum, trk.fleetNumber) + 1;
   }
+  migrated.nextTruckNumber = Math.max(migrated.nextTruckNumber ?? 1, tNum);
+
+  let trlNum = 1;
+  for (const trl of Object.values(migrated.trailers)) {
+    if (typeof trl.condition !== 'number') trl.condition = 100;
+    if (typeof trl.fleetNumber !== 'number') trl.fleetNumber = trlNum;
+    trlNum = Math.max(trlNum, trl.fleetNumber) + 1;
+  }
+  migrated.nextTrailerNumber = Math.max(migrated.nextTrailerNumber ?? 1, trlNum);
 
   for (const drv of Object.values(migrated.drivers)) {
     if (typeof drv.driveHoursSinceRest !== 'number') drv.driveHoursSinceRest = 0;
     if (typeof drv.restHoursRemaining !== 'number') drv.restHoursRemaining = 0;
+    if (typeof drv.weeklyDriveHours !== 'number') drv.weeklyDriveHours = 0;
+    if (typeof drv.leaveHoursRemaining !== 'number') drv.leaveHoursRemaining = 0;
     if (!Array.isArray(drv.certifications)) drv.certifications = drv.isPlayer ? ['reefer'] : [];
   }
 

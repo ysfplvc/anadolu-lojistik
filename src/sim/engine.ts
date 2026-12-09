@@ -3,7 +3,17 @@ import { INITIAL_RIVALS } from '../data/competition';
 import { ECONOMY, GARAGE_LEVELS, SEASON_MULTIPLIERS, TRAILER_REQUIRED_CERT } from '../data/economy';
 import { TRUCK_MODEL_MAP } from '../data/fleet';
 import { findRoadBetween, ROADS } from '../data/roads';
-import { dispatchCargoJob, dispatchContractTrip, dispatchDeadhead, dispatchTenderTrip, dispatchTractorOnlyJob } from './actions';
+import {
+  canDriverTakeTripHours,
+  dispatchCargoJob,
+  dispatchContractTrip,
+  dispatchDeadhead,
+  dispatchTenderTrip,
+  dispatchTractorOnlyJob,
+  repairTrailer,
+  repairTruck,
+  syncDriverWeeklyReset,
+} from './actions';
 import { evaluateAchievements } from './achievements';
 import { computeLiveAlerts, pushNotification } from './analytics';
 import { computeSegmentPhysics, findRoute } from './routing';
@@ -47,6 +57,11 @@ export function createInitialState(seed = 2026, mode: GameMode = 'career'): Game
     history: [],
     notifications: [],
     autoPauseOnCritical: true,
+    autoSaveEnabled: true,
+    autoSaveFrequency: 'weekly',
+    maintenancePreference: 'auto_drop_city',
+    nextTruckNumber: 1,
+    nextTrailerNumber: 1,
     lastCriticalAlertIds: [],
     roadEvents: {},
     contractOffers: {},
@@ -198,7 +213,9 @@ export function getTripSegmentState(
     return { speedKmh: ECONOMY.driverTransferSpeedKmh, fuelMultiplier: 1, tollPerKm: 0 };
   }
   const truck = trip.truckId ? state.trucks[trip.truckId] : null;
-  const truckMaxSpeed = truck ? 84 * (TRUCK_MODEL_MAP[truck.modelId]?.speedBonus ?? 1) : 82;
+  const truckModel = truck ? TRUCK_MODEL_MAP[truck.modelId] : null;
+  const truckMaxSpeed = truckModel ? 84 * truckModel.speedBonus : 82;
+  const truckHp = truckModel?.hp ?? 440;
 
   const path = trip.pathCityIds;
   let rem = trip.traveledKm;
@@ -211,7 +228,7 @@ export function getTripSegmentState(
       if (!road) {
         return { speedKmh: Math.round(70 * seasonSpeed), fuelMultiplier: 1, tollPerKm: 0 };
       }
-      const phys = computeSegmentPhysics(road, fromId, toId, truckMaxSpeed);
+      const phys = computeSegmentPhysics(road, fromId, toId, truckMaxSpeed, truckHp, state.gameMode === 'realistic');
       const ev = Object.values(state.roadEvents).find((e) => e.roadId === road.id);
       let eventFactor = 1.0;
       if (ev && ev.status !== 'warning') {
@@ -325,9 +342,29 @@ export function runBranchManagers(state: GameState): void {
 
       const driver = state.drivers[truck.driverId];
       if (!driver || driver.activeTripId || driver.restHoursRemaining > 0) continue;
+      syncDriverWeeklyReset(state, driver);
+      if ((driver.leaveHoursRemaining ?? 0) > 0) continue;
       if (driver.isPlayer && !branch.managePlayerDriver) continue;
 
       const trailer = truck.trailerId ? state.trailers[truck.trailerId] : null;
+      const maintPref = branch.maintenancePreference ?? state.maintenancePreference ?? 'auto_drop_city';
+      const needsRepair = truck.condition < 62 || (trailer && (trailer.condition ?? 100) < 62);
+      if (needsRepair) {
+        if (maintPref === 'own_workshop') {
+          const workshopBranch = Object.values(state.branches).find((b) => b.hasWorkshop);
+          if (workshopBranch && truck.cityId !== workshopBranch.cityId) {
+            if (dispatchDeadhead(state, truck.id, workshopBranch.cityId, branch.routePreference ?? 'fastest').ok) {
+              continue;
+            }
+          } else {
+            if (truck.condition < 62) repairTruck(state, truck.id);
+            if (trailer && (trailer.condition ?? 100) < 62) repairTrailer(state, trailer.id);
+          }
+        } else {
+          if (truck.condition < 62) repairTruck(state, truck.id);
+          if (trailer && (trailer.condition ?? 100) < 62) repairTrailer(state, trailer.id);
+        }
+      }
       let dispatched = false;
 
       // 1. ÖNCELİK: İhale & Kontrat (Önce bulunduğu şehirde, yoksa çıkış şehrine yönlendir!)
@@ -435,13 +472,20 @@ export function runBranchManagers(state: GameState): void {
         .sort((a, b) => b.grossReward / b.distanceKm - a.grossReward / a.distanceKm);
 
       if (jobsHere.length > 0) {
-        const res = trailer
-          ? dispatchCargoJob(state, truck.id, jobsHere[0].id, branch.routePreference ?? 'fastest')
-          : dispatchTractorOnlyJob(state, truck.id, jobsHere[0].id, branch.routePreference ?? 'fastest');
-        if (res.ok) continue;
+        let sentHere = false;
+        for (const candJob of jobsHere) {
+          const res = trailer
+            ? dispatchCargoJob(state, truck.id, candJob.id, branch.routePreference ?? 'fastest')
+            : dispatchTractorOnlyJob(state, truck.id, candJob.id, branch.routePreference ?? 'fastest');
+          if (res.ok) {
+            sentHere = true;
+            break;
+          }
+        }
+        if (sentHere) continue;
       }
 
-      // 3. ÖNCELİK: Şehirde uygun iş yoksa mesafe sınırı olmadan EN YAKIN uygun iş bulunan çevre şehre yönlendir
+      // 3. ÖNCELİK: Şehirde uygun iş yoksa çevre illerdeki uygun iş bulunan en yakın şehre yönlendir (boş dönüş azaltma)
       let nearestCityId: string | null = null;
       let nearestDist = Infinity;
       const checkedCities = new Set<string>([truck.cityId]);
@@ -451,6 +495,8 @@ export function runBranchManagers(state: GameState): void {
         if (trailer && j.trailerType !== trailer.type) continue;
         const reqCert = TRAILER_REQUIRED_CERT[j.trailerType];
         if (reqCert && !driver.certifications.includes(reqCert)) continue;
+        const estJobHours = j.distanceKm / 72;
+        if (!canDriverTakeTripHours(state, driver, estJobHours).ok) continue;
         checkedCities.add(j.originCityId);
         const r = findRoute(truck.cityId, j.originCityId);
         if (r && r.totalDistanceKm < nearestDist) {
@@ -471,6 +517,21 @@ function processDailyCosts(state: GameState): void {
       state.money -= ECONOMY.parkingDailyFee;
       state.stats.totalUpkeepCost += ECONOMY.parkingDailyFee;
       state.currentMonthExpenses += ECONOMY.parkingDailyFee;
+    }
+  }
+  for (const drv of Object.values(state.drivers)) {
+    syncDriverWeeklyReset(state, drv);
+    // Aylık şoför izni: Her yeni ayda şoför boştaysa (veya Gerçekçi modda tüm şoförler için) 3 gün izin başlar
+    const curMonthKey = state.calendar.year * 12 + state.calendar.month;
+    if (
+      !drv.activeTripId &&
+      (drv.leaveHoursRemaining ?? 0) <= 0 &&
+      drv.monthlyLeaveTakenMonth !== curMonthKey &&
+      drv.completedJobs > 0 &&
+      (state.gameMode === 'realistic' || !drv.isPlayer)
+    ) {
+      drv.leaveHoursRemaining = ECONOMY.monthlyLeaveHours;
+      drv.monthlyLeaveTakenMonth = curMonthKey;
     }
   }
   updateRoadEvents(state);
@@ -500,6 +561,13 @@ function processMonthlyCostsAndSnapshot(state: GameState, closedYear: number, cl
       state.stats.totalSalaryCost += mSal;
       state.stats.expenseManagerSalary = (state.stats.expenseManagerSalary ?? 0) + mSal;
       state.currentMonthExpenses += mSal;
+    }
+    if (branch.mechanicId) {
+      const mechSal = branch.mechanicSalary ?? 38000;
+      state.money -= mechSal;
+      state.stats.totalSalaryCost += mechSal;
+      state.stats.expenseManagerSalary = (state.stats.expenseManagerSalary ?? 0) + mechSal;
+      state.currentMonthExpenses += mechSal;
     }
   }
   const truckFixedTotal = Object.keys(state.trucks).length * ECONOMY.truckMonthlyFixedCost;
@@ -620,6 +688,7 @@ function advanceTrips(state: GameState, deltaHours: number): void {
         } else {
           driver.driveHoursSinceRest += activeDriveHours;
         }
+        driver.weeklyDriveHours = (driver.weeklyDriveHours ?? 0) + activeDriveHours;
       }
     }
 
@@ -636,6 +705,12 @@ function advanceTrips(state: GameState, deltaHours: number): void {
       const truck = state.trucks[trip.truckId];
       if (truck) {
         truck.km += stepKm;
+        const wearRate = state.gameMode === 'realistic' ? 0.011 : 0.006;
+        truck.condition = Math.max(5, truck.condition - stepKm * wearRate);
+        if (trip.trailerId && state.trailers[trip.trailerId]) {
+          const trl = state.trailers[trip.trailerId];
+          trl.condition = Math.max(5, (trl.condition ?? 100) - stepKm * (wearRate * 0.7));
+        }
         const fuelSaveFactor = mgrBonusType === 'fuel_saver' ? Math.max(0.75, 1 - mgrBonusPct / 100) : 1;
         const maintSaveFactor = mgrBonusType === 'maint_saver' ? Math.max(0.7, 1 - mgrBonusPct / 100) : 1;
         const fuelCost = stepKm * trip.fuelCostPerKm * seg.fuelMultiplier * fuelSaveFactor;
@@ -797,6 +872,13 @@ function checkCriticalAutoPause(state: GameState): void {
 
 export function stepSimulation(state: GameState, deltaHours: number): void {
   if (deltaHours <= 0) return;
+
+  for (const drv of Object.values(state.drivers)) {
+    if ((drv.leaveHoursRemaining ?? 0) > 0) {
+      drv.leaveHoursRemaining = Math.max(0, (drv.leaveHoursRemaining ?? 0) - deltaHours);
+    }
+    syncDriverWeeklyReset(state, drv);
+  }
 
   const prevDay = state.calendar.day;
   const prevTwoHour = Math.floor(state.calendar.totalHours / 2);

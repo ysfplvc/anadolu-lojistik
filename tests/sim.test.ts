@@ -5,20 +5,27 @@ import {
   acceptContract,
   assignDriver,
   attachTrailer,
+  buildBranchWorkshop,
   buyTrailer,
   buyTruck,
+  canDriverTakeTripHours,
+  computeRepairCost,
   dispatchCargoJob,
   dispatchContractTrip,
   dispatchTenderTrip,
   dispatchTractorOnlyJob,
   enterTender,
+  fireBranchManager,
   foundCompany,
   hireBranchManager,
+  hireBranchMechanic,
   hireDriver,
+  openBranch,
   transferDriver,
   getBranchCapacity,
   payOverdueLoanInstallment,
   repayLoanEarly,
+  sellBranch,
   setBranchManagePlayerDriver,
   takeLoan,
   trainDriver,
@@ -156,7 +163,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
   it('garaj kapasitesi, banka kredisi, kritik uyarı ve v4 kayıt göçü çalışır', () => {
     const state = createInitialState(10);
     state.money = 25000000;
-    state.reputation = 10;
+    state.reputation = 30;
     foundCompany(state, 'Test A.Ş.', 'amasya');
     expect(getBranchCapacity(state, 'amasya')).toBe(3);
     expect(upgradeBranchGarage(state, 'amasya').ok).toBe(true);
@@ -256,9 +263,9 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     expect(state.activeTenders[tndId].completedTrips).toBe(1);
 
     const mkt = computeMarketShare(state);
-    expect(mkt.entries.length).toBe(8);
+    expect(mkt.entries.length).toBe(17);
     expect(mkt.playerRank).toBeGreaterThanOrEqual(1);
-    expect(mkt.playerRank).toBeLessThanOrEqual(8);
+    expect(mkt.playerRank).toBeLessThanOrEqual(17);
   });
 
   it('kariyer başarımları otomatik kilidi açar (M7)', () => {
@@ -293,7 +300,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
 
   it('geciken kredi taksidi bakiye yeterli olunca manuel ödenebilir (v1.1.0)', () => {
     const state = createInitialState(110);
-    state.reputation = 10;
+    state.reputation = 30;
     const res = takeLoan(state, 'small_business');
     expect(res.ok).toBe(true);
     const loanId = res.createdId!;
@@ -483,5 +490,46 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     setBranchManagePlayerDriver(state, 'ankara', true);
     runBranchManagers(state);
     expect(state.trucks[trk.createdId!].activeTripId).not.toBeNull();
+  });
+
+  it('v2.0: Gerçekçi mod, haftalık 45s sınırı, tamirhane 20/100 indirimi, tazminat ve şube satışı çalışır', () => {
+    const state = createInitialState(202, 'realistic');
+    expect(state.gameMode).toBe('realistic');
+    state.money = 50000000;
+    foundCompany(state, 'Gerçekçi A.Ş.', 'ankara');
+    upgradeBranchGarage(state, 'ankara');
+    upgradeBranchGarage(state, 'ankara');
+
+    // Haftalık 45s aşım engeli
+    const p = state.drivers['player'];
+    p.weeklyDriveHours = 42;
+    p.weekAnchorTotalHours = state.calendar.totalHours;
+    expect(canDriverTakeTripHours(state, p, 5).error).toBe('exceeds_weekly_hours');
+    expect(canDriverTakeTripHours(state, p, 2).ok).toBe(true);
+
+    // Tamirhane 12M + Makine Ustası: 100 birim dış servis vs 20 birim + usta indirimi
+    const ext = computeRepairCost(state, 50, 'ankara');
+    expect(ext.isOwnWorkshop).toBe(false);
+    expect(buildBranchWorkshop(state, 'ankara').ok).toBe(true);
+    const ownNoMech = computeRepairCost(state, 50, 'ankara');
+    expect(ownNoMech.isOwnWorkshop).toBe(true);
+    expect(ownNoMech.cost).toBe(Math.round(ext.cost * 0.2));
+    expect(hireBranchMechanic(state, 'ankara').ok).toBe(true);
+    const ownWithMech = computeRepairCost(state, 50, 'ankara');
+    expect(ownWithMech.cost).toBeLessThan(ownNoMech.cost);
+
+    // Müdür 1 yıllık maaş tazminatı
+    expect(hireBranchManager(state, 'ankara').ok).toBe(true);
+    const sal = state.branches['ankara'].managerSalary!;
+    const beforeFire = state.money;
+    expect(fireBranchManager(state, 'ankara').ok).toBe(true);
+    expect(beforeFire - state.money).toBe(sal * 12);
+
+    // Şube satışı
+    expect(openBranch(state, 'izmir').ok).toBe(true);
+    const beforeSell = state.money;
+    expect(sellBranch(state, 'izmir').ok).toBe(true);
+    expect(state.branches['izmir']).toBeUndefined();
+    expect(state.money).toBeGreaterThan(beforeSell);
   });
 });
