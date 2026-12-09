@@ -12,6 +12,7 @@ import {
   computeRepairCost,
   dispatchCargoJob,
   dispatchContractTrip,
+  dispatchDeadhead,
   dispatchTenderTrip,
   dispatchTractorOnlyJob,
   enterTender,
@@ -510,7 +511,7 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     expect(state.trucks[trk.createdId!].activeTripId).not.toBeNull();
   });
 
-  it('v2.0: Gerçekçi mod, haftalık 45s sınırı, tamirhane 20/100 indirimi, tazminat ve şube satışı çalışır', () => {
+  it('v2.0: Gerçekçi mod, AETR 56s/90s sınırı, tamirhane 20/100 indirimi, tazminat ve şube satışı çalışır', () => {
     const state = createInitialState(202, 'realistic');
     expect(state.gameMode).toBe('realistic');
     state.money = 50000000;
@@ -518,12 +519,25 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     upgradeBranchGarage(state, 'ankara');
     upgradeBranchGarage(state, 'ankara');
 
-    // Haftalık 45s aşım engeli
+    // Haftalık 56s ve iki haftalık 90s AETR aşım engeli
     const p = state.drivers['player'];
-    p.weeklyDriveHours = 42;
-    p.weekAnchorTotalHours = state.calendar.totalHours;
+    p.weeklyDriveHours = 53;
     expect(canDriverTakeTripHours(state, p, 5).error).toBe('exceeds_weekly_hours');
     expect(canDriverTakeTripHours(state, p, 2).ok).toBe(true);
+    p.prevWeekDriveHours = 56;
+    p.weeklyDriveHours = 32;
+    expect(canDriverTakeTripHours(state, p, 5).error).toBe('exceeds_biweekly_hours');
+    expect(canDriverTakeTripHours(state, p, 2).ok).toBe(true);
+    p.prevWeekDriveHours = 0;
+    p.weeklyDriveHours = 0;
+
+    // Boş nakil (deadhead) dahil 56s/90s sınırına uyar
+    const dhTrk = buyTruck(state, 'anadolu_1840', 'ankara');
+    p.cityId = 'ankara';
+    assignDriver(state, dhTrk.createdId!, 'player');
+    p.weeklyDriveHours = 55.8;
+    expect(dispatchDeadhead(state, dhTrk.createdId!, 'istanbul').error).toBe('exceeds_weekly_hours');
+    p.weeklyDriveHours = 0;
 
     // Tamirhane 12M + Makine Ustası: 100 birim dış servis vs 20 birim + usta indirimi
     const ext = computeRepairCost(state, 50, 'ankara');

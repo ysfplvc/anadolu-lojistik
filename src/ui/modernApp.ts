@@ -53,6 +53,7 @@ import {
   foundCompany,
   getBranchCapacity,
   getBranchTruckCount,
+  getWeekdayName,
   hireBranchManager,
   hireBranchMechanic,
   hireDriver,
@@ -871,7 +872,8 @@ export function mountModernApp(root: HTMLElement): void {
 
   function renderHud(): void {
     const c = state.calendar;
-    const dateStr = `${String(c.day).padStart(2, '0')}.${String(c.month).padStart(2, '0')}.${c.year} • ${String(Math.floor(c.hour)).padStart(2, '0')}:00`;
+    const dayName = getWeekdayName(c);
+    const dateStr = `${String(c.day).padStart(2, '0')}.${String(c.month).padStart(2, '0')}.${c.year} ${dayName} • ${String(Math.floor(c.hour)).padStart(2, '0')}:00`;
     const modeBadge =
       state.gameMode === 'test'
         ? '🧪 '
@@ -1583,12 +1585,27 @@ export function mountModernApp(root: HTMLElement): void {
         .map((d) => {
           const dCity = CITY_MAP[d.cityId]?.name ?? d.cityId;
           const canTransfer = !d.assignedTruckId && !d.activeTripId && selectedCityId !== d.cityId;
-          const tachoText =
+          const weeklyH = d.weeklyDriveHours ?? 0;
+          const biweeklyH = (d.prevWeekDriveHours ?? 0) + weeklyH;
+          const contH = d.continuousDriveHours ?? 0;
+          const tachoStatus =
             (d.leaveHoursRemaining ?? 0) > 0
-              ? `🏖️ Aylık İzinde (${Math.ceil(d.leaveHoursRemaining ?? 0)}s)`
+              ? `🏖️ Hafta Tatili (${Math.ceil(d.leaveHoursRemaining ?? 0)}s)`
               : d.restHoursRemaining > 0
-                ? `😴 Mola (${Math.ceil(d.restHoursRemaining)}s)`
-                : `⏱️ Günlük: ${d.driveHoursSinceRest.toFixed(1)}/${ECONOMY.tachographMaxDriveHours}s • Haftalık: ${(d.weeklyDriveHours ?? 0).toFixed(1)}/${ECONOMY.tachographWeeklyMaxHours}s`;
+                ? d.restType === 'short_break'
+                  ? `☕ Kısa Mola (${Math.round((d.restHoursRemaining ?? 0) * 60)} dk)`
+                  : `😴 Günlük Dinlenme (${d.restHoursRemaining.toFixed(1)}s)`
+                : state.gameMode === 'easy'
+                  ? '✅ Sınırsız (Kolay Mod)'
+                  : `⏱️ Kesintisiz: ${contH.toFixed(1)}/4.5s • Günlük: ${d.driveHoursSinceRest.toFixed(1)}/9s`;
+          const tachoBg =
+            (d.leaveHoursRemaining ?? 0) > 0 || d.restHoursRemaining > 0
+              ? 'rgba(245, 158, 11, 0.12)'
+              : 'var(--bg-app)';
+          const tachoBorder =
+            (d.leaveHoursRemaining ?? 0) > 0 || d.restHoursRemaining > 0
+              ? 'var(--warning)'
+              : 'var(--border-color)';
           const missingCerts = DRIVER_CERTS.filter((c) => !d.certifications.includes(c.id));
           const drvColor = getDriverColor(state, d.id);
           const nextXp = xpForNextDriverLevel(d.level);
@@ -1609,9 +1626,17 @@ export function mountModernApp(root: HTMLElement): void {
               </div>
               <div class="row" style="font-size:12px;">
                 <span>Deneyim: <strong>Sv.${d.level}</strong> (${curXp}/${nextXp} XP)</span>
-                <span>${tachoText}</span>
+                <span style="font-size:11.5px;font-weight:700;">${tachoStatus}</span>
               </div>
               <div class="progress-track" style="height:5px;"><div class="progress-fill" style="width:${xpPct}%; background:${drvColor};"></div></div>
+              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:6px 8px;border-radius:8px;border:1px solid ${tachoBorder};background:${tachoBg};font-size:11px;">
+                <div><span class="muted">Kesintisiz</span><br><strong>${contH.toFixed(1)} / 4.5s</strong></div>
+                <div><span class="muted">Günlük</span><br><strong>${d.driveHoursSinceRest.toFixed(1)} / 9s</strong></div>
+                <div><span class="muted">Haftalık</span><br><strong>${weeklyH.toFixed(1)} / ${ECONOMY.tachographWeeklyMaxHours}s</strong></div>
+                <div><span class="muted">2 Haftalık</span><br><strong>${biweeklyH.toFixed(1)} / ${ECONOMY.tachographBiweeklyMaxHours}s</strong></div>
+                <div><span class="muted">Sürüş Günü</span><br><strong>${d.consecutiveDriveDays ?? 0} / ${ECONOMY.maxConsecutiveDriveDays} gün</strong></div>
+                <div><span class="muted">Hafta Tatili</span><br><strong>${(d.leaveHoursRemaining ?? 0) > 0 ? `${Math.ceil(d.leaveHoursRemaining ?? 0)}s` : 'Hazır'}</strong></div>
+              </div>
               <div class="stat-grid" style="margin-top:4px;">
                 <div class="stat-box"><div class="label">Sefer / Mesafe</div><div class="value" style="font-size:12.5px;">${d.completedJobs} • ${Math.round(d.totalDistanceKm ?? 0).toLocaleString('tr-TR')} km</div></div>
                 <div class="stat-box"><div class="label">Kazandırdığı Gelir</div><div class="value" style="font-size:12.5px;color:var(--success);">${Math.round(d.totalRevenue ?? 0).toLocaleString('tr-TR')} ₺</div></div>
@@ -2172,22 +2197,76 @@ export function mountModernApp(root: HTMLElement): void {
       : 0;
     const busHours = busRoute ? Math.max(1, Math.ceil(busRoute.totalDistanceKm / ECONOMY.driverTransferSpeedKmh)) : 0;
     const canTakeBus = !p.activeTripId && !p.assignedTruckId && Boolean(busRoute) && state.money >= busCost;
-    const tachoText =
+    const pWeekly = p.weeklyDriveHours ?? 0;
+    const pBiweekly = (p.prevWeekDriveHours ?? 0) + pWeekly;
+    const pCont = p.continuousDriveHours ?? 0;
+    const pTrip = p.activeTripId ? state.activeTrips[p.activeTripId] : undefined;
+    const isResting = (p.leaveHoursRemaining ?? 0) > 0 || p.restHoursRemaining > 0;
+    const isLoading = Boolean(pTrip && pTrip.loadingHoursRemaining > 0);
+    const isWorking = Boolean(p.activeTripId && !isResting && !isLoading);
+
+    const statusLabel =
       (p.leaveHoursRemaining ?? 0) > 0
-        ? `🏖️ Aylık İzinde (${Math.ceil(p.leaveHoursRemaining ?? 0)}s)`
+        ? `🏖️ Hafta Tatili (${Math.ceil(p.leaveHoursRemaining ?? 0)}s)`
         : p.restHoursRemaining > 0
-          ? `😴 Zorunlu Mola (${Math.ceil(p.restHoursRemaining)}s)`
-          : `⏱️ Günlük: ${p.driveHoursSinceRest.toFixed(1)}/${ECONOMY.tachographMaxDriveHours}s • Haftalık: ${(p.weeklyDriveHours ?? 0).toFixed(1)}/${ECONOMY.tachographWeeklyMaxHours}s`;
+          ? p.restType === 'short_break'
+            ? `☕ Kısa Mola (${Math.round((p.restHoursRemaining ?? 0) * 60)} dk)`
+            : `😴 Dinleniyor (${p.restHoursRemaining.toFixed(1)}s)`
+          : isLoading
+            ? `📦 Yükleniyor (${Math.ceil(pTrip?.loadingHoursRemaining ?? 0)}s)`
+            : isWorking
+              ? '🟢 Çalışıyor'
+              : '✅ Müsait';
+
+    const creditLabel = state.creditScore >= 75 ? 'Güvenilir' : state.creditScore >= 50 ? 'Orta' : 'Riskli';
+    const tachoDetail =
+      state.gameMode === 'easy'
+        ? '<span style="color:var(--success);font-weight:700;">Kolay Mod (Sınırsız)</span>'
+        : `
+          <div style="font-size:11.5px;line-height:1.45;">
+            <div>Kesintisiz: <strong>${pCont.toFixed(1)} / 4.5s</strong> • Günlük: <strong>${p.driveHoursSinceRest.toFixed(1)} / 9s</strong></div>
+            <div>Haftalık: <strong>${pWeekly.toFixed(1)} / ${ECONOMY.tachographWeeklyMaxHours}s</strong> • 2H: <strong>${pBiweekly.toFixed(1)} / ${ECONOMY.tachographBiweeklyMaxHours}s</strong></div>
+            <div class="muted" style="font-size:10.5px;">Sürüş Günü: ${p.consecutiveDriveDays ?? 0}/${ECONOMY.maxConsecutiveDriveDays} • ${statusLabel}</div>
+          </div>
+        `;
 
     return `
       ${subNav}
-      <div class="card">
-        <div class="row"><strong class="card-title">👤 ${p.name}</strong><span class="badge">${pCity}</span></div>
+      <div class="card" style="gap:10px;">
+        <div class="row">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong class="card-title">👤 ${p.name}</strong>
+            <span class="badge">📍 ${pCity}</span>
+          </div>
+          <span class="badge ${isWorking ? 'ok' : isResting ? 'warn' : ''}">${statusLabel}</span>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;border-radius:10px;background:var(--bg-app);border:1px solid var(--border-color);font-size:11.5px;">
+          <span class="muted">Şoför Durumu:</span>
+          <span class="badge ${isWorking ? 'ok' : ''}" style="opacity:${isWorking ? 1 : 0.45};">● Çalışıyor</span>
+          <span class="badge ${isResting ? 'warn' : ''}" style="opacity:${isResting ? 1 : 0.45};">💤 Dinleniyor</span>
+          <span class="badge ${isLoading ? 'warn' : ''}" style="opacity:${isLoading ? 1 : 0.45};">📦 Yükleme</span>
+        </div>
+
         <div class="stat-grid">
-          <div class="stat-box"><div class="label">Nakit</div><div class="value">${Math.round(state.money).toLocaleString('tr-TR')} ₺</div></div>
-          <div class="stat-box"><div class="label">İtibar / Kredi</div><div class="value">${state.reputation} / ${state.creditScore}</div></div>
-          <div class="stat-box"><div class="label">Sefer (Sen / Toplam)</div><div class="value">${p.completedJobs} / ${state.stats.completedJobs}</div></div>
-          <div class="stat-box"><div class="label">Takograf</div><div class="value">${tachoText}</div></div>
+          <div class="stat-box">
+            <div class="label">💰 Nakit</div>
+            <div class="value" style="color:var(--warning);">${Math.round(state.money).toLocaleString('tr-TR')} ₺</div>
+          </div>
+          <div class="stat-box">
+            <div class="label">⭐ İtibar / Kredi Notu</div>
+            <div class="value">⭐ ${state.reputation} / 💳 ${state.creditScore}</div>
+            <div class="progress-track" style="height:4px;margin-top:4px;"><div class="progress-fill" style="width:${Math.min(100, state.creditScore)}%;background:var(--success);"></div></div>
+            <div class="muted" style="font-size:10px;margin-top:2px;">${creditLabel}</div>
+          </div>
+          <div class="stat-box">
+            <div class="label">🛞 Seferler (Sen / Toplam)</div>
+            <div class="value">${p.completedJobs} / ${state.stats.completedJobs} Sefer</div>
+          </div>
+          <div class="stat-box">
+            <div class="label">⏱️ Takograf &amp; Sürüş</div>
+            ${tachoDetail}
+          </div>
         </div>
       </div>
       <div class="card">
@@ -2284,8 +2363,10 @@ export function mountModernApp(root: HTMLElement): void {
   });
 
   function formatErr(err?: string): string {
-    if (err === 'exceeds_weekly_hours') return 'Çalışma süresini aşıyor! (Haftalık 45s sınırı)';
-    if (err === 'driver_on_leave') return 'Şoför aylık izinde!';
+    if (err === 'exceeds_weekly_hours') return 'Çalışma süresini aşıyor! (Haftalık 56s AETR sınırı)';
+    if (err === 'exceeds_biweekly_hours') return 'İki haftalık toplam 90 saat sınırını aşıyor!';
+    if (err === 'driver_needs_weekly_rest') return '6 gün sürüş doldu; 24s hafta tatili gerekli!';
+    if (err === 'driver_on_leave') return 'Şoför 24 saatlik hafta tatilinde!';
     if (err === 'insufficient_funds') return 'Bakiye yetersiz!';
     if (err === 'branch_has_trucks') return 'Şubeyi satmak için önce bağlı çekicileri taşı/sat.';
     if (err === 'branch_has_staff') return 'Şubeyi satmak için önce müdür ve ustayı görevden al.';
@@ -2337,7 +2418,7 @@ export function mountModernApp(root: HTMLElement): void {
         title: '1. Başlangıç & Kariyer',
         body: `<p><strong>Serbest Şoförlük:</strong> Oyuna araçsız serbest şoför olarak başlarsın. Başka firmaların araçlarıyla yük taşıyarak sermaye ve itibar kazan.</p>
                <p><strong>Şirket Kuruluşu:</strong> Yeterli nakde ulaşınca <strong>Şirket</strong> sekmesinden Ana Merkezini (HQ) kur, ilk 2. el veya sıfır çekicini ve dorseni alarak filonu büyüt.</p>
-               <p><strong>Oyun Modları:</strong> <em>Kolay Mod</em> (250K ₺, kaza/arıza/geçit kapanması ve dinlenme yok), <em>Normal Mod</em> (150K ₺, kaza/arıza ve sigorta var, dinlenme yok), <em>Zor / Gerçekçi Mod</em> (tüm mevzuat, 9s/45s sürüş sınırı, aylık izin, yüksek aşınma) veya <em>Test Modu</em> (100M ₺) seçebilirsin.</p>`,
+               <p><strong>Oyun Modları:</strong> <em>Kolay Mod</em> (250K ₺, kaza/arıza/geçit kapanması ve mola yok), <em>Normal Mod</em> (150K ₺, kaza/arıza ve 4.5s/9s günlük mola var), <em>Zor / Gerçekçi Mod</em> (56s haftalık / 90s iki haftalık AETR ve 24s hafta tatili) veya <em>Test Modu</em> (100M ₺) seçebilirsin.</p>`,
       },
       {
         title: '2. İşler, Kontrat & İhale',
@@ -2356,8 +2437,8 @@ export function mountModernApp(root: HTMLElement): void {
       },
       {
         title: '5. Finans, Kredi & Mevzuat',
-        body: `<p><strong>Sürüş Mevzuatı:</strong> Günlük maks <strong>9 saat</strong>, haftalık maks <strong>45 saat</strong> sürüş sınırı vardır. Haftalık sayaç işe başlanan günün haftalık dönümünde sıfırlanır. Gerçekçi modda 45 saat aşımı engellenir ve aylık izin işler.</p>
-               <p><strong>Krediler & Tazminat:</strong> 1. Sv Kredi (İtibar 30, Yıllık %26), 2. Sv (İtibar 50, Not 75, %23), 3. Sv (İtibar 70, Not 85, %20). Şoför, müdür ve usta işten çıkarmalarında <strong>1 yıllık maaş</strong> tazminat ödenir.</p>`,
+        body: `<p><strong>Sürüş Mevzuatı (AETR / Madde 98):</strong> 4,5 saat kesintisiz sürüşte <strong>45 dk</strong> mola, günlük maks <strong>9 saat</strong> sürüşte <strong>9 saat</strong> dinlenme gerekir (Normal modda sadece günlük mola işler).</p>
+               <p><strong>Haftalık &amp; Krediler:</strong> Zor modda takvim haftası (Pzt–Paz) maks <strong>56 saat</strong>, iki haftalık toplam maks <strong>90 saat</strong> ve 6 sürüş günü sonrası <strong>24 saat</strong> hafta tatili uygulanır. İşten çıkarmalarda <strong>1 yıllık maaş</strong> tazminat ödenir.</p>`,
       },
     ];
     const navHtml = `<div class="filter-row" style="margin-bottom:6px;">${tabs
@@ -3481,11 +3562,11 @@ export function mountModernApp(root: HTMLElement): void {
               </button>
               <button class="welcome-mode-btn" data-welcome-new="career">
                 <strong style="font-size:12.5px;">🚛 Normal Mod</strong>
-                <span class="muted" style="font-size:10.5px;">150K ₺ • Kaza/arıza var, mola yok</span>
+                <span class="muted" style="font-size:10.5px;">150K ₺ • Kaza/arıza + 4.5s/9s mola</span>
               </button>
               <button class="welcome-mode-btn featured" data-welcome-new="realistic">
                 <strong style="font-size:12.5px;color:var(--accent);">🧭 Zor (Gerçekçi)</strong>
-                <span class="muted" style="font-size:10.5px;">150K ₺ • Tam mevzuat &amp; fizik</span>
+                <span class="muted" style="font-size:10.5px;">150K ₺ • 56s/90s AETR &amp; hafta tatili</span>
               </button>
               <button class="welcome-mode-btn" data-welcome-new="test">
                 <strong style="font-size:12.5px;">🧪 Test Modu</strong>

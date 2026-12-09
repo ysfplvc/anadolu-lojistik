@@ -28,7 +28,16 @@ export function monthToSeason(month: number): Season {
   return 'winter';
 }
 
+export function daysInMonth(year: number, month: number): number {
+  return new Date(year, month, 0).getDate();
+}
+
 export function createInitialState(seed = 2026, mode: GameMode = 'career'): GameState {
+  const now = new Date();
+  const startYear = now.getFullYear();
+  const startMonth = now.getMonth() + 1;
+  const startDay = now.getDate();
+
   const state: GameState = {
     saveVersion: 8,
     gameMode: mode,
@@ -37,12 +46,12 @@ export function createInitialState(seed = 2026, mode: GameMode = 'career'): Game
     nextEntitySeq: 0,
     speed: 1,
     calendar: {
-      year: 2026,
-      month: 3,
-      day: 1,
+      year: startYear,
+      month: startMonth,
+      day: startDay,
       hour: 8,
       totalHours: 0,
-      season: 'spring',
+      season: monthToSeason(startMonth),
     },
     careerStage: 'freelancer',
     companyName: null,
@@ -336,6 +345,21 @@ function updateRivalsMonthly(state: GameState): void {
   }
 }
 
+function enforceDriverWeeklyRest(state: GameState, drv: GameState['drivers'][string]): void {
+  syncDriverWeeklyReset(state, drv);
+  if (state.gameMode !== 'realistic' || drv.activeTripId || (drv.leaveHoursRemaining ?? 0) > 0) return;
+  const weeklyUsed = drv.weeklyDriveHours ?? 0;
+  const biweeklyUsed = (drv.prevWeekDriveHours ?? 0) + weeklyUsed;
+  const needsRest =
+    (drv.consecutiveDriveDays ?? 0) >= ECONOMY.maxConsecutiveDriveDays ||
+    weeklyUsed >= ECONOMY.tachographWeeklyMaxHours - 0.5 ||
+    biweeklyUsed >= ECONOMY.tachographBiweeklyMaxHours - 0.5;
+  if (needsRest) {
+    drv.leaveHoursRemaining = ECONOMY.weeklyRestHours;
+    drv.consecutiveDriveDays = 0;
+  }
+}
+
 /**
  * M6: Şube Müdürleri — bağlı şubedeki boş araçları otomatik sefere çıkarır.
  */
@@ -349,7 +373,7 @@ export function runBranchManagers(state: GameState): void {
 
       const driver = state.drivers[truck.driverId];
       if (!driver || driver.activeTripId || driver.restHoursRemaining > 0) continue;
-      syncDriverWeeklyReset(state, driver);
+      enforceDriverWeeklyRest(state, driver);
       if ((driver.leaveHoursRemaining ?? 0) > 0) continue;
       if (driver.isPlayer && !branch.managePlayerDriver) continue;
 
@@ -527,19 +551,7 @@ function processDailyCosts(state: GameState): void {
     }
   }
   for (const drv of Object.values(state.drivers)) {
-    syncDriverWeeklyReset(state, drv);
-    // Aylık şoför izni: Yalnızca Gerçekçi modda zorunlu aylık dinlenme izni işler
-    const curMonthKey = state.calendar.year * 12 + state.calendar.month;
-    if (
-      state.gameMode === 'realistic' &&
-      !drv.activeTripId &&
-      (drv.leaveHoursRemaining ?? 0) <= 0 &&
-      drv.monthlyLeaveTakenMonth !== curMonthKey &&
-      drv.completedJobs > 0
-    ) {
-      drv.leaveHoursRemaining = ECONOMY.monthlyLeaveHours;
-      drv.monthlyLeaveTakenMonth = curMonthKey;
-    }
+    enforceDriverWeeklyRest(state, drv);
   }
   updateRoadEvents(state);
   processDailyIncidents(state);
@@ -738,9 +750,16 @@ function advanceIdleDriverRest(state: GameState, deltaHours: number): void {
     if (driver.activeTripId) continue;
     if (driver.restHoursRemaining > 0) {
       driver.restHoursRemaining = Math.max(0, driver.restHoursRemaining - deltaHours);
-      if (driver.restHoursRemaining === 0) driver.driveHoursSinceRest = 0;
+      if (driver.restHoursRemaining === 0) {
+        if (driver.restType !== 'short_break') {
+          driver.driveHoursSinceRest = 0;
+        }
+        driver.continuousDriveHours = 0;
+        driver.restType = undefined;
+      }
     } else if (driver.driveHoursSinceRest > 0) {
       driver.driveHoursSinceRest = Math.max(0, driver.driveHoursSinceRest - deltaHours * 1.5);
+      driver.continuousDriveHours = Math.max(0, (driver.continuousDriveHours ?? 0) - deltaHours * 1.5);
     }
   }
 }
@@ -766,12 +785,15 @@ function advanceTrips(state: GameState, deltaHours: number): void {
       if (remainingDelta <= 0.0001) continue;
     }
 
-    // M5: Takograf zorunlu dinlenme (yalnızca Zor / Gerçekçi modda aktif, transfer hariç)
+    // Takograf: Kolay modda mola yok; Normal modda 4,5s/45dk ve 9s/9s günlük mola; Zor modda tüm mevzuat aktif
     let activeDriveHours = remainingDelta;
     if (driver && trip.kind !== 'driver_transfer') {
-      if (state.gameMode !== 'realistic') {
+      syncDriverWeeklyReset(state, driver);
+      if (state.gameMode === 'easy') {
         driver.restHoursRemaining = 0;
         driver.driveHoursSinceRest = 0;
+        driver.continuousDriveHours = 0;
+        driver.restType = undefined;
       } else {
         if (driver.restHoursRemaining > 0) {
           const restUsed = Math.min(driver.restHoursRemaining, activeDriveHours);
@@ -779,20 +801,61 @@ function advanceTrips(state: GameState, deltaHours: number): void {
           activeDriveHours -= restUsed;
           if (driver.restHoursRemaining <= 0.001) {
             driver.restHoursRemaining = 0;
-            driver.driveHoursSinceRest = 0;
+            if (driver.restType === 'short_break') {
+              driver.continuousDriveHours = 0;
+            } else {
+              driver.driveHoursSinceRest = 0;
+              driver.continuousDriveHours = 0;
+            }
+            driver.restType = undefined;
           }
         }
 
+        if (state.gameMode === 'realistic' && (driver.leaveHoursRemaining ?? 0) > 0) {
+          activeDriveHours = 0;
+        }
         if (activeDriveHours > 0) {
-          const canDrive = Math.max(0, ECONOMY.tachographMaxDriveHours - driver.driveHoursSinceRest);
-          if (activeDriveHours >= canDrive) {
-            driver.driveHoursSinceRest = ECONOMY.tachographMaxDriveHours;
-            driver.restHoursRemaining = ECONOMY.tachographRestHours;
+          const contUsed = driver.continuousDriveHours ?? 0;
+          const canCont = Math.max(0, ECONOMY.tachographContinuousMaxHours - contUsed);
+          const canDaily = Math.max(0, ECONOMY.tachographMaxDriveHours - driver.driveHoursSinceRest);
+          let canDrive = Math.min(canCont, canDaily);
+          if (state.gameMode === 'realistic') {
+            const weeklyUsed = driver.weeklyDriveHours ?? 0;
+            const biweeklyUsed = (driver.prevWeekDriveHours ?? 0) + weeklyUsed;
+            const canWeekly = Math.max(0, ECONOMY.tachographWeeklyMaxHours - weeklyUsed);
+            const canBiweekly = Math.max(0, ECONOMY.tachographBiweeklyMaxHours - biweeklyUsed);
+            canDrive = Math.min(canDrive, canWeekly, canBiweekly);
+          }
+
+          if (canDrive <= 0.001 && state.gameMode === 'realistic') {
+            driver.leaveHoursRemaining = ECONOMY.weeklyRestHours;
+            driver.consecutiveDriveDays = 0;
+            activeDriveHours = 0;
+          } else if (activeDriveHours >= canDrive) {
             activeDriveHours = canDrive;
+            driver.driveHoursSinceRest += canDrive;
+            driver.continuousDriveHours = contUsed + canDrive;
+            if (driver.driveHoursSinceRest >= ECONOMY.tachographMaxDriveHours - 0.001) {
+              driver.driveHoursSinceRest = ECONOMY.tachographMaxDriveHours;
+              driver.restHoursRemaining = ECONOMY.tachographRestHours;
+              driver.restType = 'daily_rest';
+            } else {
+              driver.restHoursRemaining = ECONOMY.tachographShortBreakHours;
+              driver.restType = 'short_break';
+            }
           } else {
             driver.driveHoursSinceRest += activeDriveHours;
+            driver.continuousDriveHours = contUsed + activeDriveHours;
           }
-          driver.weeklyDriveHours = (driver.weeklyDriveHours ?? 0) + activeDriveHours;
+
+          if (activeDriveHours > 0) {
+            driver.weeklyDriveHours = (driver.weeklyDriveHours ?? 0) + activeDriveHours;
+            const curDayKey = state.calendar.year * 10000 + state.calendar.month * 100 + state.calendar.day;
+            if (driver.lastDriveDayKey !== curDayKey) {
+              driver.lastDriveDayKey = curDayKey;
+              driver.consecutiveDriveDays = (driver.consecutiveDriveDays ?? 0) + 1;
+            }
+          }
         }
       }
     }
@@ -997,7 +1060,8 @@ export function stepSimulation(state: GameState, deltaHours: number): void {
   while (state.calendar.hour >= 24) {
     state.calendar.hour -= 24;
     state.calendar.day += 1;
-    if (state.calendar.day > 30) {
+    const maxDays = daysInMonth(state.calendar.year, state.calendar.month);
+    if (state.calendar.day > maxDays) {
       state.calendar.day = 1;
       state.calendar.month += 1;
       if (state.calendar.month > 12) {

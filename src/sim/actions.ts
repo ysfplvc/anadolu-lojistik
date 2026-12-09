@@ -30,21 +30,49 @@ import type {
   TrailerType,
 } from './types';
 
+const WEEKDAY_NAMES_TR = [
+  'Pazartesi',
+  'Salı',
+  'Çarşamba',
+  'Perşembe',
+  'Cuma',
+  'Cumartesi',
+  'Pazar',
+] as const;
+
+export function getWeekdayName(cal: { year: number; month: number; day: number }): string {
+  const utcDay = Math.floor(Date.UTC(cal.year, cal.month - 1, cal.day) / 86400000);
+  const idx = ((utcDay + 3) % 7 + 7) % 7; // Pazartesi=0 .. Pazar=6
+  return WEEKDAY_NAMES_TR[idx];
+}
+
+export function getCalendarWeekKey(cal: { year: number; month: number; day: number }): number {
+  const utcDay = Math.floor(Date.UTC(cal.year, cal.month - 1, cal.day) / 86400000);
+  return Math.floor((utcDay + 3) / 7);
+}
+
 /**
- * İşe başlanan günün haftalık dönümünde (+168 saat) şoförün haftalık 45 saatlik kotasını sıfırlar.
+ * Takvim haftası Pazartesi 00:00'da yenilendiğinde haftalık sürüş sayacını sıfırlar
+ * ve önceki hafta sürüşünü iki haftalık (90 saat) denetimi için saklar.
  */
 export function syncDriverWeeklyReset(state: GameState, driver: Driver): void {
-  if (
-    driver.weekAnchorTotalHours != null &&
-    state.calendar.totalHours >= driver.weekAnchorTotalHours + 24 * 7
-  ) {
+  const curWeek = getCalendarWeekKey(state.calendar);
+  if (driver.calendarWeekKey == null) {
+    driver.calendarWeekKey = curWeek;
+    driver.prevWeekDriveHours = driver.prevWeekDriveHours ?? 0;
+    driver.weeklyDriveHours = driver.weeklyDriveHours ?? 0;
+    return;
+  }
+  if (curWeek > driver.calendarWeekKey) {
+    const diff = curWeek - driver.calendarWeekKey;
+    driver.prevWeekDriveHours = diff === 1 ? (driver.weeklyDriveHours ?? 0) : 0;
     driver.weeklyDriveHours = 0;
-    driver.weekAnchorTotalHours = null;
+    driver.calendarWeekKey = curWeek;
   }
 }
 
 /**
- * Şoförün belirtilen tahmini sürüş süresine sahip işi alıp alamayacağını (aylık izin + 45s haftalık sınır) kontrol eder.
+ * Şoförün belirtilen tahmini sürüş süresine sahip işi alıp alamayacağını (hafta tatili + 56s haftalık + 90s iki haftalık sınır) kontrol eder.
  */
 export function canDriverTakeTripHours(
   state: GameState,
@@ -52,24 +80,31 @@ export function canDriverTakeTripHours(
   estimatedDriveHours: number
 ): ActionResult {
   syncDriverWeeklyReset(state, driver);
-  if (state.gameMode === 'realistic' && (driver.leaveHoursRemaining ?? 0) > 0) {
+  if (state.gameMode !== 'easy' && driver.restHoursRemaining > 0) {
+    return { ok: false, error: 'driver_resting' };
+  }
+  if (state.gameMode !== 'realistic') {
+    return { ok: true };
+  }
+  if ((driver.leaveHoursRemaining ?? 0) > 0) {
     return { ok: false, error: 'driver_on_leave' };
   }
+  if ((driver.consecutiveDriveDays ?? 0) >= ECONOMY.maxConsecutiveDriveDays) {
+    return { ok: false, error: 'driver_needs_weekly_rest' };
+  }
   const usedWeekly = driver.weeklyDriveHours ?? 0;
-  if (
-    state.gameMode === 'realistic' &&
-    usedWeekly + estimatedDriveHours > ECONOMY.tachographWeeklyMaxHours + 0.01
-  ) {
+  if (usedWeekly + estimatedDriveHours > ECONOMY.tachographWeeklyMaxHours + 0.01) {
     return { ok: false, error: 'exceeds_weekly_hours' };
+  }
+  const usedBiweekly = (driver.prevWeekDriveHours ?? 0) + usedWeekly;
+  if (usedBiweekly + estimatedDriveHours > ECONOMY.tachographBiweeklyMaxHours + 0.01) {
+    return { ok: false, error: 'exceeds_biweekly_hours' };
   }
   return { ok: true };
 }
 
 function markDriverWeekStarted(state: GameState, driver: Driver): void {
   syncDriverWeeklyReset(state, driver);
-  if (driver.weekAnchorTotalHours == null) {
-    driver.weekAnchorTotalHours = Math.floor(state.calendar.totalHours / 24) * 24;
-  }
 }
 
 const DRIVER_COLORS = [
@@ -798,9 +833,15 @@ export function dispatchDeadhead(
     preference: routePreference,
     fuelCostPerKm,
     truckMaxSpeedKmh: 84 * model.speedBonus,
+    truckHp: model.hp,
+    isRealistic: state.gameMode === 'realistic',
     roadEvents: state.roadEvents,
   });
   if (!route) return { ok: false, error: 'route_not_found' };
+
+  const hoursCheck = canDriverTakeTripHours(state, driver, route.estimatedHours);
+  if (!hoursCheck.ok) return hoursCheck;
+  markDriverWeekStarted(state, driver);
 
   const tripId = nextId(state, 'trip');
   const trip: ActiveTrip = {

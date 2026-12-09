@@ -192,11 +192,15 @@ export interface Driver {
   recentTrips?: DriverRecentTrip[];
   isPlayer: boolean;
   driveHoursSinceRest: number; // 0 - 9 saat (günlük)
-  restHoursRemaining: number;  // >0 ise zorunlu uyku molasında
-  weeklyDriveHours?: number;   // 0 - 45 saat (haftalık)
-  weekAnchorTotalHours?: number | null; // Haftalık dönüm başlangıç saati
-  leaveHoursRemaining?: number; // >0 ise aylık izinde
-  monthlyLeaveTakenMonth?: number; // year * 12 + month
+  continuousDriveHours?: number; // 0 - 4.5 saat (kesintisiz)
+  restHoursRemaining: number;  // >0 ise mola/dinlenmede
+  restType?: 'short_break' | 'daily_rest';
+  weeklyDriveHours?: number;   // 0 - 56 saat (takvim haftası: Pzt-Paz)
+  prevWeekDriveHours?: number; // Önceki takvim haftası sürüşü (2 haftalık 90s kontrolü)
+  calendarWeekKey?: number;    // Pazartesi 00:00 bazlı hafta numarası
+  consecutiveDriveDays?: number; // 0 - 6 gün (6 gün sonrası 24s hafta tatili)
+  lastDriveDayKey?: number;    // Son sürüş yapılan takvim günü (year*10000+month*100+day)
+  leaveHoursRemaining?: number; // >0 ise 24 saatlik hafta tatilinde
   certifications: DriverCert[];
 }
 
