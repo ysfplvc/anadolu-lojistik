@@ -2,7 +2,7 @@ import { CITIES, type CityDef, type RegionId } from './cities';
 import { ROADS, type RoadClass, type RoadDef } from './roads';
 import { ROAD_WAYPOINTS, type LonLat } from './turkeyGeo';
 
-const STORAGE_KEY = 'al_custom_map_v3';
+const STORAGE_KEY = 'al_custom_map_v4';
 
 export interface CustomMapData {
   cities: CityDef[];
