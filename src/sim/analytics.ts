@@ -1,4 +1,4 @@
-import { ECONOMY, GARAGE_LEVELS } from '../data/economy';
+import { ECONOMY, GARAGE_LEVELS, INSURANCE_TIER_MAP } from '../data/economy';
 import type { AlertSeverity, FinancialForecast, GameState, LiveAlert, MarketShareEntry } from './types';
 
 function formatShortDate(state: GameState): string {
@@ -47,7 +47,8 @@ export function computeForecast(state: GameState): FinancialForecast {
     nextMonthLoanPayments += Math.min(loan.monthlyPayment, loan.remainingBalance);
   }
 
-  const nextMonthTruckFixed = Object.keys(state.trucks).length * ECONOMY.truckMonthlyFixedCost;
+  const insDef = INSURANCE_TIER_MAP[state.insuranceTier ?? 'standard'];
+  const nextMonthTruckFixed = Object.keys(state.trucks).length * insDef.monthlyCostPerTruck;
   const nextMonthTotalFixed = nextMonthSalaries + nextMonthBranchUpkeep + nextMonthTruckFixed + nextMonthLoanPayments;
 
   const recent = state.history.slice(-3);

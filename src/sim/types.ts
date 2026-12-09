@@ -10,9 +10,10 @@ export type FuelTrend = 'rising' | 'stable' | 'falling';
 export type RoadEventStatus = 'warning' | 'slow' | 'closed';
 export type ManagerMode = 'contracts_first' | 'autonomous' | 'paused';
 export type RoutePreference = 'fastest' | 'economic' | 'balanced';
-export type GameMode = 'career' | 'test' | 'realistic';
+export type GameMode = 'easy' | 'career' | 'realistic' | 'test';
 export type AutoSaveFrequency = 'daily' | 'weekly' | 'monthly';
 export type MaintenancePreference = 'auto_drop_city' | 'own_workshop';
+export type InsuranceTier = 'basic' | 'standard' | 'premium';
 
 export interface CalendarState {
   year: number;
@@ -338,6 +339,10 @@ export interface EconomyStats {
   expenseGarageRent?: number;
   expenseMaintenance?: number;
   expenseTrainingAndFees?: number;
+  expenseIncidents?: number;
+  insuranceSavedTotal?: number;
+  incidentBreakdownCount?: number;
+  incidentAccidentCount?: number;
 }
 
 export interface GameState {
@@ -384,6 +389,7 @@ export interface GameState {
   autoSaveEnabled?: boolean;
   autoSaveFrequency?: AutoSaveFrequency;
   maintenancePreference?: MaintenancePreference;
+  insuranceTier?: InsuranceTier;
   nextTruckNumber?: number;
   nextTrailerNumber?: number;
   stats: EconomyStats;

@@ -1,6 +1,6 @@
 import { CITY_MAP } from '../data/cities';
 import { INITIAL_RIVALS } from '../data/competition';
-import { ECONOMY, GARAGE_LEVELS, SEASON_MULTIPLIERS, TRAILER_REQUIRED_CERT } from '../data/economy';
+import { ECONOMY, GARAGE_LEVELS, INSURANCE_TIER_MAP, SEASON_MULTIPLIERS, TRAILER_REQUIRED_CERT } from '../data/economy';
 import { TRUCK_MODEL_MAP } from '../data/fleet';
 import { findRoadBetween, ROADS } from '../data/roads';
 import {
@@ -47,7 +47,12 @@ export function createInitialState(seed = 2026, mode: GameMode = 'career'): Game
     careerStage: 'freelancer',
     companyName: null,
     hqCityId: null,
-    money: mode === 'test' ? ECONOMY.testModeStartingMoney : ECONOMY.startingMoney,
+    money:
+      mode === 'test'
+        ? ECONOMY.testModeStartingMoney
+        : mode === 'easy'
+          ? ECONOMY.easyModeStartingMoney
+          : ECONOMY.startingMoney,
     reputation: mode === 'test' ? ECONOMY.testModeStartingReputation : 0,
     creditScore: ECONOMY.startingCreditScore,
     fuelPricePerLiter: ECONOMY.baseFuelPricePerLiter,
@@ -60,6 +65,7 @@ export function createInitialState(seed = 2026, mode: GameMode = 'career'): Game
     autoSaveEnabled: true,
     autoSaveFrequency: 'weekly',
     maintenancePreference: 'auto_drop_city',
+    insuranceTier: 'standard',
     nextTruckNumber: 1,
     nextTrailerNumber: 1,
     lastCriticalAlertIds: [],
@@ -146,6 +152,7 @@ function updateFuelMarket(state: GameState): void {
  * M5: Kış geçitleri (Bolu, Zigana, Pozantı, Sertavul) için ön uyarılı hava olayları.
  */
 function updateRoadEvents(state: GameState): void {
+  if (state.gameMode === 'easy') return;
   const now = state.calendar.totalHours;
 
   // Mevcut olayların aşamasını ilerlet veya süresi dolanı kaldır
@@ -535,8 +542,100 @@ function processDailyCosts(state: GameState): void {
     }
   }
   updateRoadEvents(state);
+  processDailyIncidents(state);
   checkContracts(state);
   checkTenders(state);
+}
+
+/**
+ * Günlük mekanik arıza ve trafik kazası kontrolü; aktif sigorta poliçesi hasarı otomatik karşılar.
+ */
+function processDailyIncidents(state: GameState): void {
+  if (state.gameMode === 'easy') return;
+  const insDef = INSURANCE_TIER_MAP[state.insuranceTier ?? 'standard'];
+  const realisticMul = state.gameMode === 'realistic' ? 1.3 : 1.0;
+  const seasonRisk =
+    state.calendar.season === 'winter' ? 1.55 : state.calendar.season === 'autumn' ? 1.15 : 1.0;
+
+  for (const trip of Object.values(state.activeTrips)) {
+    if (!trip.truckId || trip.kind === 'driver_transfer' || trip.loadingHoursRemaining > 0) continue;
+    const truck = state.trucks[trip.truckId];
+    const driver = state.drivers[trip.driverId];
+    if (!truck || !driver) continue;
+
+    const truckLabel = `#${truck.fleetNumber ?? truck.id.replace('trk_', '')}`;
+    const destName = CITY_MAP[trip.destCityId]?.name ?? trip.destCityId;
+
+    // 1. Trafik Kazası Kontrolü
+    const driverSafetyFactor = Math.max(0.62, 1 - (driver.level - 1) * 0.045);
+    const accidentChance = 0.0011 * seasonRisk * realisticMul * driverSafetyFactor;
+    if (nextRandom(state) < accidentChance) {
+      const severe = nextRandom(state) < 0.25;
+      const grossCost = severe
+        ? Math.round(350000 + nextRandom(state) * 380000)
+        : Math.round(130000 + nextRandom(state) * 180000);
+      const covered = Math.round(grossCost * insDef.accidentCoveragePct);
+      const netCost = grossCost - covered;
+
+      const truckDmg = severe ? Math.round(22 + nextRandom(state) * 14) : Math.round(12 + nextRandom(state) * 10);
+      truck.condition = Math.max(5, truck.condition - truckDmg);
+      if (trip.trailerId && state.trailers[trip.trailerId]) {
+        const trl = state.trailers[trip.trailerId];
+        trl.condition = Math.max(5, (trl.condition ?? 100) - Math.round(truckDmg * 0.65));
+      }
+      trip.loadingHoursRemaining += severe ? 18 : 10;
+
+      state.money -= netCost;
+      state.stats.totalUpkeepCost += netCost;
+      state.stats.expenseIncidents = (state.stats.expenseIncidents ?? 0) + netCost;
+      state.stats.insuranceSavedTotal = (state.stats.insuranceSavedTotal ?? 0) + covered;
+      state.stats.incidentAccidentCount = (state.stats.incidentAccidentCount ?? 0) + 1;
+      state.currentMonthExpenses += netCost;
+
+      if (severe && covered === 0) {
+        state.reputation = Math.max(0, state.reputation - 2);
+      }
+
+      pushNotification(
+        state,
+        netCost >= 120000 || severe ? 'critical' : 'warning',
+        severe ? `Ağır Kaza: Çekici ${truckLabel}` : `Trafik Kazası: Çekici ${truckLabel}`,
+        `${destName} seferinde ${severe ? 'ağır' : 'maddi hasarlı'} kaza! Toplam ${grossCost.toLocaleString('tr-TR')} ₺ hasarın ${covered.toLocaleString('tr-TR')} ₺'si (${insDef.name}) tarafından karşılandı; kasadan ${netCost.toLocaleString('tr-TR')} ₺ çıktı.`
+      );
+      continue;
+    }
+
+    // 2. Mekanik Arıza Kontrolü (Kondisyon düştükçe risk katlanır)
+    let breakdownChance = 0.0008;
+    if (truck.condition < 40) breakdownChance = 0.016;
+    else if (truck.condition < 60) breakdownChance = 0.0065;
+    else if (truck.condition < 80) breakdownChance = 0.0022;
+    breakdownChance *= realisticMul;
+
+    if (nextRandom(state) < breakdownChance) {
+      const grossCost = Math.round(45000 + nextRandom(state) * 90000 + (100 - truck.condition) * 750);
+      const covered = Math.round(grossCost * insDef.breakdownCoveragePct);
+      const netCost = grossCost - covered;
+
+      const wear = Math.round(8 + nextRandom(state) * 9);
+      truck.condition = Math.max(5, truck.condition - wear);
+      trip.loadingHoursRemaining += Math.round(6 + nextRandom(state) * 8);
+
+      state.money -= netCost;
+      state.stats.totalUpkeepCost += netCost;
+      state.stats.expenseIncidents = (state.stats.expenseIncidents ?? 0) + netCost;
+      state.stats.insuranceSavedTotal = (state.stats.insuranceSavedTotal ?? 0) + covered;
+      state.stats.incidentBreakdownCount = (state.stats.incidentBreakdownCount ?? 0) + 1;
+      state.currentMonthExpenses += netCost;
+
+      pushNotification(
+        state,
+        netCost >= 110000 ? 'critical' : 'warning',
+        `Yolda Arıza: Çekici ${truckLabel}`,
+        `${destName} rotasında mekanik arıza! ${grossCost.toLocaleString('tr-TR')} ₺ yol yardım/parça tutarının ${covered.toLocaleString('tr-TR')} ₺'si sigortadan ödendi; net ${netCost.toLocaleString('tr-TR')} ₺ gider işlendi.`
+      );
+    }
+  }
 }
 
 function processMonthlyCostsAndSnapshot(state: GameState, closedYear: number, closedMonth: number): void {
@@ -570,7 +669,8 @@ function processMonthlyCostsAndSnapshot(state: GameState, closedYear: number, cl
       state.currentMonthExpenses += mechSal;
     }
   }
-  const truckFixedTotal = Object.keys(state.trucks).length * ECONOMY.truckMonthlyFixedCost;
+  const insDef = INSURANCE_TIER_MAP[state.insuranceTier ?? 'standard'];
+  const truckFixedTotal = Object.keys(state.trucks).length * insDef.monthlyCostPerTruck;
   if (truckFixedTotal > 0) {
     state.money -= truckFixedTotal;
     state.stats.totalUpkeepCost += truckFixedTotal;
@@ -666,29 +766,34 @@ function advanceTrips(state: GameState, deltaHours: number): void {
       if (remainingDelta <= 0.0001) continue;
     }
 
-    // M5: Takograf zorunlu dinlenme (transfer hariç)
+    // M5: Takograf zorunlu dinlenme (yalnızca Zor / Gerçekçi modda aktif, transfer hariç)
     let activeDriveHours = remainingDelta;
     if (driver && trip.kind !== 'driver_transfer') {
-      if (driver.restHoursRemaining > 0) {
-        const restUsed = Math.min(driver.restHoursRemaining, activeDriveHours);
-        driver.restHoursRemaining -= restUsed;
-        activeDriveHours -= restUsed;
-        if (driver.restHoursRemaining <= 0.001) {
-          driver.restHoursRemaining = 0;
-          driver.driveHoursSinceRest = 0;
+      if (state.gameMode !== 'realistic') {
+        driver.restHoursRemaining = 0;
+        driver.driveHoursSinceRest = 0;
+      } else {
+        if (driver.restHoursRemaining > 0) {
+          const restUsed = Math.min(driver.restHoursRemaining, activeDriveHours);
+          driver.restHoursRemaining -= restUsed;
+          activeDriveHours -= restUsed;
+          if (driver.restHoursRemaining <= 0.001) {
+            driver.restHoursRemaining = 0;
+            driver.driveHoursSinceRest = 0;
+          }
         }
-      }
 
-      if (activeDriveHours > 0) {
-        const canDrive = Math.max(0, ECONOMY.tachographMaxDriveHours - driver.driveHoursSinceRest);
-        if (activeDriveHours >= canDrive) {
-          driver.driveHoursSinceRest = ECONOMY.tachographMaxDriveHours;
-          driver.restHoursRemaining = ECONOMY.tachographRestHours;
-          activeDriveHours = canDrive;
-        } else {
-          driver.driveHoursSinceRest += activeDriveHours;
+        if (activeDriveHours > 0) {
+          const canDrive = Math.max(0, ECONOMY.tachographMaxDriveHours - driver.driveHoursSinceRest);
+          if (activeDriveHours >= canDrive) {
+            driver.driveHoursSinceRest = ECONOMY.tachographMaxDriveHours;
+            driver.restHoursRemaining = ECONOMY.tachographRestHours;
+            activeDriveHours = canDrive;
+          } else {
+            driver.driveHoursSinceRest += activeDriveHours;
+          }
+          driver.weeklyDriveHours = (driver.weeklyDriveHours ?? 0) + activeDriveHours;
         }
-        driver.weeklyDriveHours = (driver.weeklyDriveHours ?? 0) + activeDriveHours;
       }
     }
 

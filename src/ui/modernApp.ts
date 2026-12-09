@@ -6,6 +6,7 @@ import {
   DRIVER_CERT_MAP,
   ECONOMY,
   GARAGE_LEVELS,
+  INSURANCE_TIERS,
   LOAN_PACKAGES,
   LOAN_PACKAGE_MAP,
   TRAILER_REQUIRED_CERT,
@@ -68,6 +69,7 @@ import {
   setBranchManagePlayerDriver,
   setBranchRoutePreference,
   setGlobalMaintenancePreference,
+  setInsuranceTier,
   startFreelanceJob,
   takeLoan,
   trainDriver,
@@ -93,6 +95,7 @@ import type {
   GameMode,
   GameState,
   GarageLevel,
+  InsuranceTier,
   LoanPackageId,
   MaintenancePreference,
   ManagerMode,
@@ -848,7 +851,7 @@ export function mountModernApp(root: HTMLElement): void {
   }
 
   async function triggerAutoSave(): Promise<void> {
-    autoSaveIndex = (autoSaveIndex % 3) + 1;
+    autoSaveIndex = (autoSaveIndex % 2) + 1;
     try {
       await saveToSlot(`auto_${autoSaveIndex}`, 'auto', `Otomatik Kayıt #${autoSaveIndex}`, state);
       await refreshSaveList();
@@ -869,7 +872,15 @@ export function mountModernApp(root: HTMLElement): void {
   function renderHud(): void {
     const c = state.calendar;
     const dateStr = `${String(c.day).padStart(2, '0')}.${String(c.month).padStart(2, '0')}.${c.year} • ${String(Math.floor(c.hour)).padStart(2, '0')}:00`;
-    hudCompany.textContent = `${state.gameMode === 'test' ? '🧪 ' : state.gameMode === 'realistic' ? '🧭 ' : ''}${state.companyName ?? 'Serbest Şoför'}`;
+    const modeBadge =
+      state.gameMode === 'test'
+        ? '🧪 '
+        : state.gameMode === 'realistic'
+          ? '🧭 '
+          : state.gameMode === 'easy'
+            ? '🌱 '
+            : '';
+    hudCompany.textContent = `${modeBadge}${state.companyName ?? 'Serbest Şoför'}`;
     hudDate.textContent = dateStr;
 
     const alerts = computeLiveAlerts(state);
@@ -1895,9 +1906,29 @@ export function mountModernApp(root: HTMLElement): void {
         `;
       }).join('');
 
+      const activeIns = state.insuranceTier ?? 'standard';
+      const insuranceHtml = INSURANCE_TIERS.map((tier) => {
+        const isCurrent = tier.id === activeIns;
+        return `
+          <div class="card" style="${isCurrent ? 'border:1px solid var(--accent);' : ''}">
+            <div class="row">
+              <strong class="card-title">${tier.name}</strong>
+              <span class="tag">${tier.monthlyCostPerTruck.toLocaleString('tr-TR')} ₺/çekici/ay</span>
+            </div>
+            <div class="muted">${tier.description}</div>
+            <div class="row" style="margin-top:4px;">
+              <span class="muted">Kaza: %${Math.round(tier.accidentCoveragePct * 100)} • Arıza: %${Math.round(tier.breakdownCoveragePct * 100)}</span>
+              <button class="btn ${isCurrent ? 'primary' : ''}" data-set-insurance="${tier.id}" ${isCurrent ? 'disabled' : ''}>${isCurrent ? 'Aktif Poliçe' : 'Seç'}</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
       return `
         ${subNav}
         <div class="card"><div class="row"><strong>Kredi Notun</strong><strong style="font-size:18px; color:var(--accent);">${state.creditScore} / 100</strong></div></div>
+        <strong class="card-title">🛡️ Filo Sigorta Poliçesi</strong>
+        ${insuranceHtml}
         <strong class="card-title">Aktif Krediler (${activeLoans.length}/${ECONOMY.maxActiveLoans})</strong>
         ${loansHtml}
         <strong class="card-title">Kredi Paketleri</strong>
@@ -1922,6 +1953,8 @@ export function mountModernApp(root: HTMLElement): void {
     const expMaint = Math.round(st.expenseMaintenance ?? 0);
     const expRent = Math.round(st.expenseGarageRent ?? st.totalUpkeepCost);
     const expFees = Math.round(st.expenseTrainingAndFees ?? 0);
+    const expIncidents = Math.round(st.expenseIncidents ?? 0);
+    const insSaved = Math.round(st.insuranceSavedTotal ?? 0);
     const expLoanInt = Math.round(st.totalLoanInterestPaid);
     const totExp = Math.round(st.totalFuelCost + st.totalTollCost + st.totalSalaryCost + st.totalUpkeepCost + st.totalLoanInterestPaid);
     const netTotal = totRev - totExp;
@@ -1955,7 +1988,9 @@ export function mountModernApp(root: HTMLElement): void {
         <div class="row" style="font-size:12.5px;"><span>🔧 Km Bakım & Lastik</span><strong>-${expMaint.toLocaleString('tr-TR')} ₺</strong></div>
         <div class="row" style="font-size:12.5px;"><span>🏢 Garaj Kirası & Sabit Gider</span><strong>-${expRent.toLocaleString('tr-TR')} ₺</strong></div>
         <div class="row" style="font-size:12.5px;"><span>🎓 Eğitim, İşe Alım & Ceza</span><strong>-${expFees.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="row" style="font-size:12.5px;"><span>🚨 Kaza & Arıza (${st.incidentAccidentCount ?? 0} kaza, ${st.incidentBreakdownCount ?? 0} arıza)</span><strong>-${expIncidents.toLocaleString('tr-TR')} ₺</strong></div>
         <div class="row" style="font-size:12.5px;"><span>🏦 Kredi Faizi</span><strong>-${expLoanInt.toLocaleString('tr-TR')} ₺</strong></div>
+        ${insSaved > 0 ? `<div class="row" style="font-size:12px;color:var(--success);"><span>🛡️ Sigortanın Karşıladığı Hasar</span><strong>+${insSaved.toLocaleString('tr-TR')} ₺</strong></div>` : ''}
         <div class="row" style="font-size:13px;border-top:1px solid var(--border-color);padding-top:4px;margin-top:4px;"><strong>Toplam Gider</strong><strong style="color:var(--danger);">-${totExp.toLocaleString('tr-TR')} ₺</strong></div>
 
         <div class="row" style="font-size:14px;border-top:1px solid var(--border-color);padding-top:6px;margin-top:6px;">
@@ -2017,16 +2052,20 @@ export function mountModernApp(root: HTMLElement): void {
       const slotMap = new Map(saveSlots.map((s) => [s.slotId, s]));
       const autoOn = state.autoSaveEnabled !== false;
       const autoFreq = state.autoSaveFrequency ?? 'weekly';
-      const autoRows = ['auto_1', 'auto_2', 'auto_3']
+      const compactRowStyle =
+        'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-card);';
+      const compactBtnStyle = 'min-height:28px;padding:4px 10px;font-size:11.5px;';
+
+      const autoRows = ['auto_1', 'auto_2']
         .map((id, i) => {
           const meta = slotMap.get(id);
           return `
-            <div class="card">
-              <div class="row">
-                <strong>🔄 Otomatik Kayıt #${i + 1}</strong>
-                <span class="muted">${meta ? `${Math.round(meta.money).toLocaleString('tr-TR')} ₺` : 'Boş'}</span>
+            <div style="${compactRowStyle}">
+              <div style="min-width:0;">
+                <div style="font-size:12.5px;font-weight:700;">🔄 Oto #${i + 1}</div>
+                <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${meta ? `${meta.gameDate} • ${Math.round(meta.money).toLocaleString('tr-TR')} ₺` : 'Boş'}</div>
               </div>
-              <button class="btn" data-load-slot="${id}" ${meta ? '' : 'disabled'}>Yükle</button>
+              <button class="btn" style="${compactBtnStyle}" data-load-slot="${id}" ${meta ? '' : 'disabled'}>Yükle</button>
             </div>
           `;
         })
@@ -2036,14 +2075,14 @@ export function mountModernApp(root: HTMLElement): void {
         .map((id, i) => {
           const meta = slotMap.get(id);
           return `
-            <div class="card">
-              <div class="row">
-                <strong>💾 Manuel Slot ${i + 1}</strong>
-                <span class="muted">${meta ? `${Math.round(meta.money).toLocaleString('tr-TR')} ₺` : 'Boş'}</span>
+            <div style="${compactRowStyle}">
+              <div style="min-width:0;">
+                <div style="font-size:12.5px;font-weight:700;">💾 Slot #${i + 1}</div>
+                <div class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${meta ? `${meta.gameDate} • ${Math.round(meta.money).toLocaleString('tr-TR')} ₺` : 'Boş'}</div>
               </div>
-              <div class="subtabs">
-                <button class="btn primary" data-save-slot="${id}">Kaydet</button>
-                <button class="btn" data-load-slot="${id}" ${meta ? '' : 'disabled'}>Yükle</button>
+              <div style="display:flex;gap:6px;flex-shrink:0;">
+                <button class="btn primary" style="${compactBtnStyle}" data-save-slot="${id}">Kaydet</button>
+                <button class="btn" style="${compactBtnStyle}" data-load-slot="${id}" ${meta ? '' : 'disabled'}>Yükle</button>
               </div>
             </div>
           `;
@@ -2052,34 +2091,29 @@ export function mountModernApp(root: HTMLElement): void {
 
       return `
         ${subNav}
-        <div class="card">
-          <strong class="card-title">🔄 Otomatik Kayıt Ayarları</strong>
-          <label class="row" style="cursor:pointer;">
-            <span class="muted">Otomatik Kayıt</span>
-            <input type="checkbox" id="autosave-enabled-toggle" ${autoOn ? 'checked' : ''} />
-          </label>
-          <div class="filter-row">
-            <span class="muted" style="font-size:11.5px;align-self:center;">Sıklık:</span>
+        <div class="card" style="padding:8px 10px;gap:6px;">
+          <div class="row">
+            <strong style="font-size:12.5px;">🔄 Otomatik Kayıt</strong>
+            <input type="checkbox" id="autosave-enabled-toggle" style="cursor:pointer;" ${autoOn ? 'checked' : ''} />
+          </div>
+          <div class="filter-row" style="gap:4px;">
             <button class="filter-btn ${autoFreq === 'daily' ? 'active' : ''}" data-autosave-freq="daily">Her Gün</button>
             <button class="filter-btn ${autoFreq === 'weekly' ? 'active' : ''}" data-autosave-freq="weekly">Haftada Bir</button>
             <button class="filter-btn ${autoFreq === 'monthly' ? 'active' : ''}" data-autosave-freq="monthly">Ayda Bir</button>
           </div>
         </div>
-        <strong class="card-title">Otomatik Kayıtlar (3 Slot)</strong>
-        ${autoRows}
-        <strong class="card-title">Manuel Kayıtlar (3 Slot)</strong>
-        ${manualRows}
-        <div class="card">
-          <strong class="card-title">Dosya & Yeni Oyun</strong>
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          <strong class="muted" style="font-size:11.5px;">Otomatik Kayıtlar</strong>
+          ${autoRows}
+          <strong class="muted" style="font-size:11.5px;margin-top:4px;">Manuel Kayıtlar</strong>
+          ${manualRows}
+        </div>
+        <div class="card" style="padding:8px 10px;gap:6px;">
           <div class="subtabs">
-            <button class="btn" data-export-json="1">JSON İndir</button>
-            <button class="btn" data-import-json="1">JSON Yükle</button>
+            <button class="btn" style="${compactBtnStyle}" data-export-json="1">JSON İndir</button>
+            <button class="btn" style="${compactBtnStyle}" data-import-json="1">JSON Yükle</button>
           </div>
-          <div class="subtabs-3">
-            <button class="btn" data-new-game="career">🆕 Kariyer</button>
-            <button class="btn primary" data-new-game="realistic">🧭 Gerçekçi</button>
-            <button class="btn" data-new-game="test">🧪 Test (100M)</button>
-          </div>
+          <button class="btn primary" style="width:100%;min-height:34px;font-size:12.5px;" data-return-welcome="1">🏠 Ana Menüye Dön</button>
         </div>
       `;
     }
@@ -2270,7 +2304,7 @@ export function mountModernApp(root: HTMLElement): void {
     const wrap = document.createElement('div');
     wrap.id = 'al-custom-modal';
     wrap.className = 'confirm-overlay open';
-    wrap.style.zIndex = '9999';
+    wrap.style.zIndex = '10010';
     wrap.innerHTML = `
       <div class="confirm-dialog" style="max-width:460px;max-height:84vh;overflow-y:auto;">
         <div class="row" style="margin-bottom:8px;">
@@ -2303,7 +2337,7 @@ export function mountModernApp(root: HTMLElement): void {
         title: '1. Başlangıç & Kariyer',
         body: `<p><strong>Serbest Şoförlük:</strong> Oyuna araçsız serbest şoför olarak başlarsın. Başka firmaların araçlarıyla yük taşıyarak sermaye ve itibar kazan.</p>
                <p><strong>Şirket Kuruluşu:</strong> Yeterli nakde ulaşınca <strong>Şirket</strong> sekmesinden Ana Merkezini (HQ) kur, ilk 2. el veya sıfır çekicini ve dorseni alarak filonu büyüt.</p>
-               <p><strong>Oyun Modları:</strong> Menü → Kayıtlar ekranından <em>Normal Mod</em>, katı kurallı <em>Gerçekçi Mod</em> (aylık izin, katı 45s haftalık sınır, yüksek aşınma) veya <em>Hızlı Test Modu</em> başlatabilirsin.</p>`,
+               <p><strong>Oyun Modları:</strong> <em>Kolay Mod</em> (250K ₺, kaza/arıza/geçit kapanması ve dinlenme yok), <em>Normal Mod</em> (150K ₺, kaza/arıza ve sigorta var, dinlenme yok), <em>Zor / Gerçekçi Mod</em> (tüm mevzuat, 9s/45s sürüş sınırı, aylık izin, yüksek aşınma) veya <em>Test Modu</em> (100M ₺) seçebilirsin.</p>`,
       },
       {
         title: '2. İşler, Kontrat & İhale',
@@ -3198,6 +3232,14 @@ export function mountModernApp(root: HTMLElement): void {
       return;
     }
 
+    if (el.dataset.setInsurance) {
+      setInsuranceTier(state, el.dataset.setInsurance as InsuranceTier);
+      showToast('Sigorta poliçesi güncellendi!');
+      renderHud();
+      renderSheet();
+      return;
+    }
+
     if (el.dataset.takeLoan) {
       const res = takeLoan(state, el.dataset.takeLoan as LoanPackageId);
       showToast(res.ok ? 'Kredi hesabına yatırıldı!' : formatErr(res.error));
@@ -3253,13 +3295,19 @@ export function mountModernApp(root: HTMLElement): void {
       importInput.click();
       return;
     }
+    if (el.dataset.returnWelcome) {
+      void openWelcomeScreen();
+      return;
+    }
     if (el.dataset.newGame) {
       const mode: GameMode =
         el.dataset.newGame === 'test'
           ? 'test'
           : el.dataset.newGame === 'realistic'
             ? 'realistic'
-            : 'career';
+            : el.dataset.newGame === 'easy'
+              ? 'easy'
+              : 'career';
       state = createInitialState(Date.now() % 100000, mode);
       selectedCityId = state.drivers['player'].cityId;
       mapRenderer.setSelectedCity(selectedCityId);
@@ -3269,8 +3317,10 @@ export function mountModernApp(root: HTMLElement): void {
         mode === 'test'
           ? '🧪 Test Modu başlatıldı (100M ₺).'
           : mode === 'realistic'
-            ? '🧭 Gerçekçi Mod başlatıldı!'
-            : 'Yeni Kariyer başlatıldı.'
+            ? '🧭 Zor (Gerçekçi) Mod başlatıldı!'
+            : mode === 'easy'
+              ? '🌱 Kolay Mod başlatıldı (250K ₺).'
+              : '🚛 Normal Mod başlatıldı.'
       );
     }
   });
@@ -3376,13 +3426,152 @@ export function mountModernApp(root: HTMLElement): void {
     requestAnimationFrame(loop);
   }
 
+  async function openWelcomeScreen(): Promise<void> {
+    await refreshSaveList();
+    state.speed = 0;
+    renderHud();
+
+    const existing = document.getElementById('al-welcome-screen');
+    existing?.remove();
+
+    const visibleSlots = saveSlots.filter((s) => s.slotId !== 'auto_3');
+    const latestSave = visibleSlots
+      .filter((s) => Boolean(s.savedAt))
+      .sort((a, b) => b.savedAt.localeCompare(a.savedAt))[0];
+
+    const slotRows = visibleSlots
+      .map(
+        (s) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-card);">
+            <div style="min-width:0;">
+              <div style="font-size:12px;font-weight:700;color:var(--text-main);">${s.name}</div>
+              <div class="muted" style="font-size:10.5px;">${s.gameDate} • ${Math.round(s.money).toLocaleString('tr-TR')} ₺</div>
+            </div>
+            <button class="btn primary" style="min-height:28px;padding:3px 10px;font-size:11.5px;" data-welcome-load="${s.slotId}">Aç</button>
+          </div>
+        `
+      )
+      .join('');
+
+    const overlay = document.createElement('div');
+    overlay.id = 'al-welcome-screen';
+    overlay.className = 'welcome-overlay';
+    overlay.innerHTML = `
+      <div class="welcome-shell">
+        <div class="welcome-hero">
+          <img src="${import.meta.env.BASE_URL}welcome-hero.jpg" alt="Anadolu Lojistik" />
+          <div class="welcome-hero-text">
+            <div style="font-size:21px;font-weight:900;letter-spacing:1px;text-shadow:0 2px 10px rgba(0,0,0,0.8);">ANADOLU LOJİSTİK</div>
+            <div style="font-size:11.5px;opacity:0.9;">Türkiye Nakliye &amp; Filo Yönetimi</div>
+          </div>
+        </div>
+        <div class="welcome-body">
+          ${
+            latestSave
+              ? `<button class="btn primary" style="width:100%;" data-welcome-load="${latestSave.slotId}">▶ Devam Et (${latestSave.name} • ${Math.round(latestSave.money).toLocaleString('tr-TR')} ₺)</button>`
+              : ''
+          }
+
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <strong class="muted" style="font-size:11.5px;">Yeni Oyun Modu Seç</strong>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <button class="welcome-mode-btn" data-welcome-new="easy">
+                <strong style="font-size:12.5px;">🌱 Kolay Mod</strong>
+                <span class="muted" style="font-size:10.5px;">250K ₺ • Kaza/arıza ve mola yok</span>
+              </button>
+              <button class="welcome-mode-btn" data-welcome-new="career">
+                <strong style="font-size:12.5px;">🚛 Normal Mod</strong>
+                <span class="muted" style="font-size:10.5px;">150K ₺ • Kaza/arıza var, mola yok</span>
+              </button>
+              <button class="welcome-mode-btn featured" data-welcome-new="realistic">
+                <strong style="font-size:12.5px;color:var(--accent);">🧭 Zor (Gerçekçi)</strong>
+                <span class="muted" style="font-size:10.5px;">150K ₺ • Tam mevzuat &amp; fizik</span>
+              </button>
+              <button class="welcome-mode-btn" data-welcome-new="test">
+                <strong style="font-size:12.5px;">🧪 Test Modu</strong>
+                <span class="muted" style="font-size:10.5px;">100M ₺ • Serbest deneme</span>
+              </button>
+            </div>
+          </div>
+
+          ${
+            visibleSlots.length > 0
+              ? `<div style="display:flex;flex-direction:column;gap:5px;">
+                   <strong class="muted" style="font-size:11.5px;">Kayıtlı Oyunlar</strong>
+                   <div style="display:flex;flex-direction:column;gap:5px;max-height:145px;overflow-y:auto;">${slotRows}</div>
+                 </div>`
+              : ''
+          }
+
+          <div class="subtabs">
+            <button class="btn" data-welcome-guide="1">📖 Nasıl Oynanır?</button>
+            <button class="btn" data-welcome-settings="1">⚙️ Ayarlar</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    overlay.addEventListener('click', async (ev) => {
+      const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>('button');
+      if (!btn) return;
+      if (btn.dataset.welcomeGuide) {
+        openHowToPlayGuide();
+        return;
+      }
+      if (btn.dataset.welcomeSettings) {
+        overlay.remove();
+        menuSubTab = 'settings';
+        openSection('menu');
+        return;
+      }
+      if (btn.dataset.welcomeNew) {
+        const mode = btn.dataset.welcomeNew as GameMode;
+        state = createInitialState(Date.now() % 100000, mode);
+        state.speed = 1;
+        selectedCityId = state.drivers['player'].cityId;
+        mapRenderer.setSelectedCity(selectedCityId);
+        overlay.remove();
+        renderHud();
+        renderSheet();
+        showToast(
+          mode === 'test'
+            ? '🧪 Test Modu başlatıldı.'
+            : mode === 'realistic'
+              ? '🧭 Zor (Gerçekçi) Mod başlatıldı!'
+              : mode === 'easy'
+                ? '🌱 Kolay Mod başlatıldı!'
+                : '🚛 Normal Mod başlatıldı!'
+        );
+        return;
+      }
+      if (btn.dataset.welcomeLoad) {
+        const loaded = await loadFromSlot(btn.dataset.welcomeLoad);
+        if (loaded) {
+          state = loaded;
+          state.speed = 1;
+          selectedCityId = state.drivers['player'].cityId;
+          mapRenderer.setSelectedCity(selectedCityId);
+          overlay.remove();
+          renderHud();
+          renderSheet();
+          showToast('Kayıtlı oyun yüklendi!');
+        }
+      }
+    });
+
+    document.body.appendChild(overlay);
+    if (localStorage.getItem('al_guide_seen_v3') !== '1') {
+      openHowToPlayGuide();
+      localStorage.setItem('al_guide_seen_v3', '1');
+    }
+  }
+
   void refreshSaveList();
   renderHud();
-  if (localStorage.getItem('al_guide_seen_v2') !== '1') {
-    openHowToPlayGuide();
-  }
   if (new URLSearchParams(window.location.search).get('editor') === '1') {
     toggleMapEditor(true);
+  } else {
+    void openWelcomeScreen();
   }
   requestAnimationFrame(loop);
 }

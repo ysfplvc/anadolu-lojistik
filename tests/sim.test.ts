@@ -96,8 +96,8 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     expect(dispatchCargoJob(state, trk.createdId!, tankerJobId!).ok).toBe(true);
   });
 
-  it('takograf 9 saat sürüşten sonra zorunlu dinlenmeye girer (M5)', () => {
-    const state = createInitialState(66);
+  it('takograf Zor (Gerçekçi) modda 9 saat sürüşten sonra zorunlu dinlenmeye girer (M5)', () => {
+    const state = createInitialState(66, 'realistic');
     state.money = 12000000;
     foundCompany(state, 'Anadolu A.Ş.', 'istanbul');
     state.drivers['player'].cityId = 'istanbul';
@@ -107,22 +107,38 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     assignDriver(state, trk.createdId!, 'player');
 
     // Uzun mesafe sefer (İstanbul -> Van)
-    state.marketJobs['long_job'] = {
+    const longJob = {
       id: 'long_job',
       originCityId: 'istanbul',
       destCityId: 'van',
       cargoName: 'Test Yükü',
-      trailerType: 'curtainsider',
+      trailerType: 'curtainsider' as const,
       distanceKm: 1600,
       grossReward: 40000,
       tractorOnlyReward: 31200,
       freelancerReward: 14000,
       expiresAtHour: 100,
     };
+    state.marketJobs['long_job'] = { ...longJob };
 
     expect(dispatchCargoJob(state, trk.createdId!, 'long_job').ok).toBe(true);
     stepSimulation(state, 14);
     expect(state.drivers['player'].restHoursRemaining).toBeGreaterThan(0);
+
+    // Kolay ve Normal modlarda şoförler dinlenmez; Kolay mod 250K ₺ ile başlar
+    const easyState = createInitialState(67, 'easy');
+    expect(easyState.money).toBe(250000);
+    easyState.money = 12000000;
+    foundCompany(easyState, 'Kolay A.Ş.', 'istanbul');
+    easyState.drivers['player'].cityId = 'istanbul';
+    const eTrk = buyTruck(easyState, 'anadolu_1840', 'istanbul');
+    const eTrl = buyTrailer(easyState, 'curtainsider', 'istanbul');
+    attachTrailer(easyState, eTrk.createdId!, eTrl.createdId!);
+    assignDriver(easyState, eTrk.createdId!, 'player');
+    easyState.marketJobs['long_job'] = { ...longJob };
+    expect(dispatchCargoJob(easyState, eTrk.createdId!, 'long_job').ok).toBe(true);
+    stepSimulation(easyState, 14);
+    expect(easyState.drivers['player'].restHoursRemaining).toBe(0);
   });
 
   it('düzenli kontrat imzalanıp tamamlanınca prim ve itibar verir (M5)', () => {

@@ -22,6 +22,7 @@ import type {
   DriverCert,
   GameState,
   GarageLevel,
+  InsuranceTier,
   LoanPackageId,
   MaintenancePreference,
   ManagerMode,
@@ -1461,4 +1462,9 @@ export function dispatchTenderTrip(
   driver.activeTripId = tripId;
   tender.inTransitTrips += 1;
   return { ok: true, createdId: tripId };
+}
+
+export function setInsuranceTier(state: GameState, tier: InsuranceTier): ActionResult {
+  state.insuranceTier = tier;
+  return { ok: true };
 }

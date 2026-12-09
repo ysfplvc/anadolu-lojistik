@@ -54,8 +54,15 @@ const TURKEY_AVG_GDP_TL = 503076;
 
 function cityMarketWeight(c: { gdpPerCapitaTL?: number; economyWeight: number; isPort?: boolean; isBorder?: boolean }): number {
   const base = c.gdpPerCapitaTL ? c.gdpPerCapitaTL / TURKEY_AVG_GDP_TL : c.economyWeight / 3;
-  const hubBoost = c.isPort || c.isBorder ? 1.1 : 1.0;
-  return Math.max(0.25, base * hubBoost);
+  const nonlinear = Math.pow(Math.max(0.2, base), 2.35);
+  const hubBoost = c.isPort || c.isBorder ? 1.45 : 1.0;
+  return Math.max(0.05, nonlinear * hubBoost);
+}
+
+function cityDestinationWeight(c: { gdpPerCapitaTL?: number; economyWeight: number; isPort?: boolean; isBorder?: boolean }): number {
+  const base = c.gdpPerCapitaTL ? c.gdpPerCapitaTL / TURKEY_AVG_GDP_TL : c.economyWeight / 3;
+  const hubBoost = c.isPort || c.isBorder ? 1.15 : 1.0;
+  return Math.max(0.3, base * hubBoost);
 }
 
 /**
@@ -76,15 +83,16 @@ export function computeOpportunityMultiplier(state: GameState): number {
   return 1 + Math.min(1.2, repBonus + teamExpBonus);
 }
 
-function pickWeightedCity(state: GameState, excludeId?: string) {
+function pickWeightedCity(state: GameState, excludeId?: string, forDestination = false) {
+  const weightFn = forDestination ? cityDestinationWeight : cityMarketWeight;
   let totalWeight = 0;
   for (const c of CITIES) {
-    if (c.id !== excludeId && !c.isJunction) totalWeight += cityMarketWeight(c);
+    if (c.id !== excludeId && !c.isJunction) totalWeight += weightFn(c);
   }
   let roll = nextRandom(state) * totalWeight;
   for (const c of CITIES) {
     if (c.id === excludeId || c.isJunction) continue;
-    roll -= cityMarketWeight(c);
+    roll -= weightFn(c);
     if (roll <= 0) return c;
   }
   return CITIES.find((c) => !c.isJunction) ?? CITIES[0];
@@ -94,7 +102,7 @@ export function generateSpotJob(state: GameState, forcedOriginCityId?: string): 
   const origin = forcedOriginCityId ? CITY_MAP[forcedOriginCityId] : pickWeightedCity(state);
   if (!origin) return null;
 
-  const dest = pickWeightedCity(state, origin.id);
+  const dest = pickWeightedCity(state, origin.id, true);
   const route = findRoute(origin.id, dest.id);
   if (!route || route.totalDistanceKm < 80) return null;
 
@@ -268,12 +276,22 @@ export function refreshMarket(state: GameState): void {
     countsByCity[j.originCityId] = (countsByCity[j.originCityId] ?? 0) + 1;
   }
 
+  const playerCityId = state.drivers['player']?.cityId;
   for (const city of CITIES) {
     if (city.isJunction) continue;
     const gdpRatio = city.gdpPerCapitaTL ? city.gdpPerCapitaTL / TURKEY_AVG_GDP_TL : city.economyWeight / 3;
-    const hubAdd = city.isPort || city.isBorder ? 0.5 : 0;
-    const baseTarget = Math.max(1, Math.round(gdpRatio * 4.5 + hubAdd));
-    const target = Math.max(1, Math.round(baseTarget * oppMul));
+    const isMajorHub = gdpRatio >= 0.92 || Boolean(city.isPort) || Boolean(city.isBorder);
+    let target = 0;
+    if (city.id === playerCityId && !state.companyName) {
+      target = 2;
+    } else if (isMajorHub) {
+      const hubAdd = city.isPort || city.isBorder ? 0.4 : 0;
+      target = Math.max(1, Math.round((gdpRatio * 1.8 + hubAdd) * Math.min(1.35, oppMul)));
+    } else if (gdpRatio >= 0.72 && nextRandom(state) < 0.22) {
+      target = 1;
+    } else if (nextRandom(state) < 0.05) {
+      target = 1;
+    }
     const current = countsByCity[city.id] ?? 0;
     for (let i = current; i < target; i++) {
       if (generateSpotJob(state, city.id)) {
@@ -282,7 +300,7 @@ export function refreshMarket(state: GameState): void {
     }
   }
 
-  const effectiveMaxJobs = Math.round(ECONOMY.maxMarketJobs * Math.min(1.6, oppMul));
+  const effectiveMaxJobs = Math.round(ECONOMY.maxMarketJobs * Math.min(1.35, oppMul));
   let currentCount = Object.keys(state.marketJobs).length;
   let guard = 0;
   while (currentCount < effectiveMaxJobs && guard < 200) {

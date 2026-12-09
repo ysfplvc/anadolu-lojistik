@@ -1,4 +1,44 @@
-import type { DriverCert, GarageLevel, LoanPackageId, Season, TrailerType } from '../sim/types';
+import type { DriverCert, GarageLevel, InsuranceTier, LoanPackageId, Season, TrailerType } from '../sim/types';
+
+export interface InsuranceTierDef {
+  id: InsuranceTier;
+  name: string;
+  monthlyCostPerTruck: number;
+  accidentCoveragePct: number;
+  breakdownCoveragePct: number;
+  description: string;
+}
+
+export const INSURANCE_TIERS: readonly InsuranceTierDef[] = [
+  {
+    id: 'basic',
+    name: 'Zorunlu Trafik + MTV',
+    monthlyCostPerTruck: 18000,
+    accidentCoveragePct: 0,
+    breakdownCoveragePct: 0,
+    description: 'En düşük aylık prim; kaza ve arıza hasarlarını karşılamaz.',
+  },
+  {
+    id: 'standard',
+    name: 'Standart Kasko',
+    monthlyCostPerTruck: 32000,
+    accidentCoveragePct: 0.70,
+    breakdownCoveragePct: 0.50,
+    description: 'Kazaların %70’ini, yolda arıza kurtarma/tamirinin %50’sini karşılar.',
+  },
+  {
+    id: 'premium',
+    name: 'Tam Kasko + Yol Yardım',
+    monthlyCostPerTruck: 48000,
+    accidentCoveragePct: 0.90,
+    breakdownCoveragePct: 0.85,
+    description: 'Kazaların %90’ını ve arızaların %85’ini karşılayarak nakit krizini önler.',
+  },
+] as const;
+
+export const INSURANCE_TIER_MAP: Record<InsuranceTier, InsuranceTierDef> = Object.fromEntries(
+  INSURANCE_TIERS.map((t) => [t.id, t])
+) as Record<InsuranceTier, InsuranceTierDef>;
 
 export interface GarageLevelDef {
   level: GarageLevel;
@@ -109,13 +149,14 @@ export const CONTRACT_CLIENTS: readonly string[] = [
 
 export const ECONOMY = {
   startingMoney: 150000,
+  easyModeStartingMoney: 250000,
   testModeStartingMoney: 100000000,
   testModeStartingReputation: 25,
   startingCityId: 'amasya',
   startingCreditScore: 65,
   maxActiveLoans: 3,
   freelancerCommissionRate: 0.24,
-  tractorOnlyCommissionRate: 0.82,
+  tractorOnlyCommissionRate: 0.86,
   baseFuelPricePerLiter: 56,
   minFuelPricePerLiter: 48,
   maxFuelPricePerLiter: 66,
@@ -127,7 +168,7 @@ export const ECONOMY = {
   tachographWeeklyMaxHours: 45,
   monthlyLeaveHours: 72,
   workshopBuildCost: 12000000,
-  externalRepairCostPerPct: 1800,
+  externalRepairCostPerPct: 1100,
   workshopRepairBaseFactor: 0.2,
   branchSellRefundRate: 0.65,
   driverTransferCostBase: 1400,
@@ -137,14 +178,14 @@ export const ECONOMY = {
   hiredDriverSignOnFee: 15000,
   driverTripBonusMin: 2000,
   driverTripBonusMax: 4000,
-  truckMonthlyFixedCost: 28000,
+  truckMonthlyFixedCost: 32000,
   highwayTollPerKm: 3.0,
   borderCargoMultiplier: 1.18,
   borderCustomsExtraHours: 1.5,
   branchOpenCost: 350000,
   parkingDailyFee: 750,
-  maintenanceCostPerKm: 5.4,
-  maxMarketJobs: 340,
+  maintenanceCostPerKm: 3.2,
+  maxMarketJobs: 95,
   jobExpiryHours: 48,
   maxContractOffers: 6,
   maxActiveContracts: 4,
