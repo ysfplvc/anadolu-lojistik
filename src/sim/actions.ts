@@ -51,11 +51,14 @@ export function canDriverTakeTripHours(
   estimatedDriveHours: number
 ): ActionResult {
   syncDriverWeeklyReset(state, driver);
-  if ((driver.leaveHoursRemaining ?? 0) > 0) {
+  if (state.gameMode === 'realistic' && (driver.leaveHoursRemaining ?? 0) > 0) {
     return { ok: false, error: 'driver_on_leave' };
   }
   const usedWeekly = driver.weeklyDriveHours ?? 0;
-  if (usedWeekly + estimatedDriveHours > ECONOMY.tachographWeeklyMaxHours + 0.01) {
+  if (
+    state.gameMode === 'realistic' &&
+    usedWeekly + estimatedDriveHours > ECONOMY.tachographWeeklyMaxHours + 0.01
+  ) {
     return { ok: false, error: 'exceeds_weekly_hours' };
   }
   return { ok: true };
@@ -1215,6 +1218,70 @@ export function repairTrailer(state: GameState, trailerId: string): ActionResult
   state.stats.expenseMaintenance = (state.stats.expenseMaintenance ?? 0) + trailerCost;
   state.currentMonthExpenses += trailerCost;
   trl.condition = 100;
+  return { ok: true };
+}
+
+export function computeTruckResaleValue(truck: { modelId: string; condition: number; km: number }): number {
+  const model = TRUCK_MODEL_MAP[truck.modelId];
+  const basePrice = model?.price ?? 2000000;
+  const condFactor = 0.4 + 0.6 * (Math.max(0, Math.min(100, truck.condition)) / 100);
+  const kmFactor = Math.max(0.55, 1 - truck.km / 900000);
+  return Math.round(basePrice * 0.68 * condFactor * kmFactor);
+}
+
+export function sellTruck(state: GameState, truckId: string): ActionResult {
+  const truck = state.trucks[truckId];
+  if (!truck) return { ok: false, error: 'entity_not_found' };
+  if (truck.activeTripId) return { ok: false, error: 'truck_busy' };
+
+  if (truck.trailerId && state.trailers[truck.trailerId]) {
+    state.trailers[truck.trailerId].attachedTruckId = null;
+  }
+  if (truck.driverId && state.drivers[truck.driverId]) {
+    state.drivers[truck.driverId].assignedTruckId = null;
+  }
+
+  const saleValue = computeTruckResaleValue(truck);
+  const modelName = TRUCK_MODEL_MAP[truck.modelId]?.name ?? truck.modelId;
+  state.money += saleValue;
+  delete state.trucks[truckId];
+  updateCareerStage(state);
+  pushNotification(
+    state,
+    'info',
+    'Çekici Satıldı',
+    `#${truck.fleetNumber ?? 1} ${modelName} ikinci el piyasasında satıldı (+${saleValue.toLocaleString('tr-TR')} ₺).`
+  );
+  return { ok: true };
+}
+
+export function computeTrailerResaleValue(trailer: { type: TrailerType; condition?: number }): number {
+  const model = TRAILER_MODEL_MAP[trailer.type];
+  const basePrice = model?.price ?? 1500000;
+  const condFactor = 0.45 + 0.55 * (Math.max(0, Math.min(100, trailer.condition ?? 100)) / 100);
+  return Math.round(basePrice * 0.68 * condFactor);
+}
+
+export function sellTrailer(state: GameState, trailerId: string): ActionResult {
+  const trl = state.trailers[trailerId];
+  if (!trl) return { ok: false, error: 'entity_not_found' };
+  if (trl.attachedTruckId && state.trucks[trl.attachedTruckId]?.activeTripId) {
+    return { ok: false, error: 'truck_busy' };
+  }
+  if (trl.attachedTruckId && state.trucks[trl.attachedTruckId]) {
+    state.trucks[trl.attachedTruckId].trailerId = null;
+  }
+
+  const saleValue = computeTrailerResaleValue(trl);
+  const name = TRAILER_MODEL_MAP[trl.type]?.name ?? trl.type;
+  state.money += saleValue;
+  delete state.trailers[trailerId];
+  pushNotification(
+    state,
+    'info',
+    'Dorse Satıldı',
+    `#${trl.fleetNumber ?? 1} ${name} ikinci el piyasasında satıldı (+${saleValue.toLocaleString('tr-TR')} ₺).`
+  );
   return { ok: true };
 }
 

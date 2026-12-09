@@ -26,6 +26,8 @@ import {
   payOverdueLoanInstallment,
   repayLoanEarly,
   sellBranch,
+  sellTrailer,
+  sellTruck,
   setBranchManagePlayerDriver,
   takeLoan,
   trainDriver,
@@ -525,11 +527,19 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     expect(fireBranchManager(state, 'ankara').ok).toBe(true);
     expect(beforeFire - state.money).toBe(sal * 12);
 
-    // Şube satışı
+    // Şube satışı + çekici/dorse satışı + Dengeli rota
     expect(openBranch(state, 'izmir').ok).toBe(true);
     const beforeSell = state.money;
     expect(sellBranch(state, 'izmir').ok).toBe(true);
     expect(state.branches['izmir']).toBeUndefined();
     expect(state.money).toBeGreaterThan(beforeSell);
+
+    const sTrk = buyTruck(state, 'anadolu_1840', 'ankara');
+    const sTrl = buyTrailer(state, 'curtainsider', 'ankara');
+    const mBefore = state.money;
+    expect(sellTruck(state, sTrk.createdId!).ok).toBe(true);
+    expect(sellTrailer(state, sTrl.createdId!).ok).toBe(true);
+    expect(state.money).toBeGreaterThan(mBefore);
+    expect(findRoute('duzce', 'bolu', undefined, { preference: 'balanced' })).not.toBeNull();
   });
 });

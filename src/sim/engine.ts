@@ -521,14 +521,14 @@ function processDailyCosts(state: GameState): void {
   }
   for (const drv of Object.values(state.drivers)) {
     syncDriverWeeklyReset(state, drv);
-    // Aylık şoför izni: Her yeni ayda şoför boştaysa (veya Gerçekçi modda tüm şoförler için) 3 gün izin başlar
+    // Aylık şoför izni: Yalnızca Gerçekçi modda zorunlu aylık dinlenme izni işler
     const curMonthKey = state.calendar.year * 12 + state.calendar.month;
     if (
+      state.gameMode === 'realistic' &&
       !drv.activeTripId &&
       (drv.leaveHoursRemaining ?? 0) <= 0 &&
       drv.monthlyLeaveTakenMonth !== curMonthKey &&
-      drv.completedJobs > 0 &&
-      (state.gameMode === 'realistic' || !drv.isPlayer)
+      drv.completedJobs > 0
     ) {
       drv.leaveHoursRemaining = ECONOMY.monthlyLeaveHours;
       drv.monthlyLeaveTakenMonth = curMonthKey;

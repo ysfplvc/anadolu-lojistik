@@ -37,6 +37,8 @@ import {
   buyTrailer,
   buyTruck,
   computeRepairCost,
+  computeTrailerResaleValue,
+  computeTruckResaleValue,
   detachTrailer,
   dispatchCargoJob,
   dispatchContractTrip,
@@ -59,6 +61,8 @@ import {
   repairTruck,
   repayLoanEarly,
   sellBranch,
+  sellTrailer,
+  sellTruck,
   setBranchMaintenancePreference,
   setBranchManagerMode,
   setBranchManagePlayerDriver,
@@ -1400,6 +1404,7 @@ export function mountModernApp(root: HTMLElement): void {
                   ${!busy && trk.trailerId ? `<button class="btn" data-detach-truck="${trk.id}">Dorse Ayır</button>` : ''}
                   ${!busy && trk.driverId ? `<button class="btn" data-unassign-truck="${trk.id}">Şoför İndir</button>` : ''}
                   ${!busy && trk.driverId && selectedCityId !== trk.cityId ? `<button class="btn primary" data-deadhead-truck="${trk.id}" data-dest="${selectedCityId}">Boş Gönder → ${CITY_MAP[selectedCityId]?.name}</button>` : ''}
+                  ${!busy ? `<button class="btn danger" style="min-height:34px;padding:4px 10px;font-size:12px;" data-sell-truck-ask="${trk.id}">Sat (${computeTruckResaleValue(trk).toLocaleString('tr-TR')} ₺)</button>` : ''}
                 </div>
               </div>
             `;
@@ -1432,6 +1437,7 @@ export function mountModernApp(root: HTMLElement): void {
                 <div class="muted">
                   ${attached ? `Bağlı: #${attached.fleetNumber ?? 1} ${TRUCK_MODEL_MAP[attached.modelId]?.name ?? attached.modelId}` : 'Boşta'}
                 </div>
+                ${!(attached && attached.activeTripId) ? `<div class="filter-row"><button class="btn danger" style="min-height:34px;padding:4px 10px;font-size:12px;" data-sell-trailer-ask="${tr.id}">Sat (${computeTrailerResaleValue(tr).toLocaleString('tr-TR')} ₺)</button></div>` : ''}
               </div>
             `;
           })
@@ -1743,8 +1749,9 @@ export function mountModernApp(root: HTMLElement): void {
                      </div>
                      <div class="filter-row">
                        <span class="muted" style="font-size:11px;align-self:center;">Rota Önceliği:</span>
-                       <button class="filter-btn ${(b.routePreference ?? 'fastest') === 'fastest' ? 'active' : ''}" data-mgr-route-branch="${b.cityId}" data-mgr-route="fastest">🟢 Otoyol (Hızlı)</button>
-                       <button class="filter-btn ${b.routePreference === 'economic' ? 'active' : ''}" data-mgr-route-branch="${b.cityId}" data-mgr-route="economic">🔴 Ekonomik (Ücretsiz)</button>
+                       <button class="filter-btn ${(b.routePreference ?? 'fastest') === 'fastest' ? 'active' : ''}" data-mgr-route-branch="${b.cityId}" data-mgr-route="fastest">🟢 En Kısa Süre (Otoyol)</button>
+                       <button class="filter-btn ${b.routePreference === 'balanced' ? 'active' : ''}" data-mgr-route-branch="${b.cityId}" data-mgr-route="balanced">🟡 Dengeli</button>
+                       <button class="filter-btn ${b.routePreference === 'economic' ? 'active' : ''}" data-mgr-route-branch="${b.cityId}" data-mgr-route="economic">🔴 Ekonomik Rota</button>
                      </div>
                      <div class="filter-row">
                        <span class="muted" style="font-size:11px;align-self:center;">Servis & Bakım Tercihi:</span>
@@ -1881,7 +1888,7 @@ export function mountModernApp(root: HTMLElement): void {
             </div>
             <div class="muted">${pkg.termMonths} ay • <strong>Yıllık %${Math.round(pkg.annualInterestRate * 100)} faiz</strong> • Taksit: ${monthly.toLocaleString('tr-TR')} ₺/ay</div>
             <div class="row">
-              <span class="muted">Not: ${pkg.minCreditScore} • İtibar: ${pkg.minReputation}</span>
+              <span class="muted">Not: ${pkg.minCreditScore === 0 ? 'Mevcut Not' : pkg.minCreditScore} • İtibar: ${pkg.minReputation}</span>
               <button class="btn primary" data-take-loan="${pkg.id}" ${disabled ? 'disabled' : ''}>Kredi Çek</button>
             </div>
           </div>
@@ -2132,9 +2139,11 @@ export function mountModernApp(root: HTMLElement): void {
     const busHours = busRoute ? Math.max(1, Math.ceil(busRoute.totalDistanceKm / ECONOMY.driverTransferSpeedKmh)) : 0;
     const canTakeBus = !p.activeTripId && !p.assignedTruckId && Boolean(busRoute) && state.money >= busCost;
     const tachoText =
-      p.restHoursRemaining > 0
-        ? `😴 Zorunlu Mola (${Math.ceil(p.restHoursRemaining)}s)`
-        : `⏱️ ${p.driveHoursSinceRest.toFixed(1)} / ${ECONOMY.tachographMaxDriveHours}s sürüş`;
+      (p.leaveHoursRemaining ?? 0) > 0
+        ? `🏖️ Aylık İzinde (${Math.ceil(p.leaveHoursRemaining ?? 0)}s)`
+        : p.restHoursRemaining > 0
+          ? `😴 Zorunlu Mola (${Math.ceil(p.restHoursRemaining)}s)`
+          : `⏱️ Günlük: ${p.driveHoursSinceRest.toFixed(1)}/${ECONOMY.tachographMaxDriveHours}s • Haftalık: ${(p.weeklyDriveHours ?? 0).toFixed(1)}/${ECONOMY.tachographWeeklyMaxHours}s`;
 
     return `
       ${subNav}
@@ -2288,19 +2297,51 @@ export function mountModernApp(root: HTMLElement): void {
     document.body.appendChild(wrap);
   }
 
-  function openHowToPlayGuide(): void {
+  function openHowToPlayGuide(activeTab = 0): void {
+    const tabs: Array<{ title: string; body: string }> = [
+      {
+        title: '1. Başlangıç & Kariyer',
+        body: `<p><strong>Serbest Şoförlük:</strong> Oyuna araçsız serbest şoför olarak başlarsın. Başka firmaların araçlarıyla yük taşıyarak sermaye ve itibar kazan.</p>
+               <p><strong>Şirket Kuruluşu:</strong> Yeterli nakde ulaşınca <strong>Şirket</strong> sekmesinden Ana Merkezini (HQ) kur, ilk 2. el veya sıfır çekicini ve dorseni alarak filonu büyüt.</p>
+               <p><strong>Oyun Modları:</strong> Menü → Kayıtlar ekranından <em>Normal Mod</em>, katı kurallı <em>Gerçekçi Mod</em> (aylık izin, katı 45s haftalık sınır, yüksek aşınma) veya <em>Hızlı Test Modu</em> başlatabilirsin.</p>`,
+      },
+      {
+        title: '2. İşler, Kontrat & İhale',
+        body: `<p><strong>Spot İşler:</strong> Her ilanda ürün, tonaj, mesafe, süre, çekici/tam filo yakıt maliyeti ve ₺/km oranı yer alır. Dorse filtresiyle istediğin yüke hemen ulaşabilirsin.</p>
+               <p><strong>Kontratlar & İhaleler:</strong> Düzenli firma kontratları ve büyük devlet/sanayi ihaleleri çok seferli olup yüksek tamamlama primi ve itibar kazandırır; süresi dolarsa ceza ve itibar kaybı olur.</p>`,
+      },
+      {
+        title: '3. Filo, Bakım & Tamirhane',
+        body: `<p><strong>Kondisyon & Satış:</strong> Her çekici ve dorse <code>#1, #2...</code> şeklinde numaralanır ve %0–100 kondisyona sahiptir. Boştaki araçları kondisyonlarına göre 2. el piyasasında satabilirsin.</p>
+               <p><strong>Tamirhane & Makine Ustası:</strong> Sv.3 şubeye <strong>12.000.000 ₺</strong>'ye özel tamirhane kurabilirsin. Dış serviste 100 birim olan bakım kendi tamirhanemizde <strong>20 birim (%80 ucuz)</strong> taban maliyet + Makine Ustası yetenek indirimiyle yapılır.</p>`,
+      },
+      {
+        title: '4. Şubeler & Müdür Otomasyonu',
+        body: `<p><strong>Garaj Seviyeleri:</strong> Sv.2 şubelerde <strong>%10 Bakım & Yakıt İndirimi</strong> ve Şube Müdürü açılır; Sv.3 (Lojistik Üssü) şubelerde <strong>%20 İndirim</strong> ve <strong>+%12 Hub Gelir Bonusu</strong> aktif olur.</p>
+               <p><strong>Müdür Yapay Zekâsı:</strong> Müdür aday ilanından farklı bonuslu müdürler işe alabilir, Çalışma Modu, Rota Önceliği (Otoyol / Dengeli / Ekonomik) ve Bakım Tercihini belirleyebilirsin.</p>`,
+      },
+      {
+        title: '5. Finans, Kredi & Mevzuat',
+        body: `<p><strong>Sürüş Mevzuatı:</strong> Günlük maks <strong>9 saat</strong>, haftalık maks <strong>45 saat</strong> sürüş sınırı vardır. Haftalık sayaç işe başlanan günün haftalık dönümünde sıfırlanır. Gerçekçi modda 45 saat aşımı engellenir ve aylık izin işler.</p>
+               <p><strong>Krediler & Tazminat:</strong> 1. Sv Kredi (İtibar 30, Yıllık %26), 2. Sv (İtibar 50, Not 75, %23), 3. Sv (İtibar 70, Not 85, %20). Şoför, müdür ve usta işten çıkarmalarında <strong>1 yıllık maaş</strong> tazminat ödenir.</p>`,
+      },
+    ];
+    const navHtml = `<div class="filter-row" style="margin-bottom:6px;">${tabs
+      .map(
+        (tb, idx) =>
+          `<button class="filter-btn ${idx === activeTab ? 'active' : ''}" data-guide-tab="${idx}">${tb.title}</button>`
+      )
+      .join('')}</div>`;
     openCustomModal(
       '📖 Anadolu Lojistik — Nasıl Oynanır?',
-      `
-        <div class="muted" style="font-size:12.5px;line-height:1.5;">
-          <p><strong>1. Serbest Şoför & Şirket Kurma:</strong> Başlangıçta serbest işler alarak nakit ve itibar biriktir. Yeterli sermayeye ulaşınca <strong>Şirket</strong> sekmesinden kendi lojistik şirketini kur.</p>
-          <p><strong>2. Filo, Şubeler & Müdürler:</strong> Galeri'den çekici, dorse ve şoför al. Şubeni Sv.2 yapınca <strong>Şube Müdürü</strong> atayıp filonu otomatik yönetebilirsin. Sv.3 şubeler <strong>+%12 Hub Bonusu</strong> verir ve <strong>12M ₺</strong>'ye özel tamirhane kurulabilir.</p>
-          <p><strong>3. Sürüş Mevzuatı (9s / 45s & İzin):</strong> Şoförler günde en fazla <strong>9 saat</strong>, haftada en fazla <strong>45 saat</strong> araç kullanabilir. Haftalık limit işe başlanan günün haftalık dönümünde sıfırlanır. Şoförler her ay izin kullanır.</p>
-          <p><strong>4. Yol Fiziği, Eğim & HGS:</strong> Yeşil otoyollar hızlı (~80–90 km/s) ama ücretlidir (3 ₺/km). Kırmızı yollar (~70–80 km/s) ve siyah yollar (~60–70 km/s) ücretsizdir. Rakım eğimi ve dağ geçitleri motor gücüne (HP) göre hızı ve yakıtı etkiler.</p>
-          <p><strong>5. Gerçekçi Mod & Otomatik Kayıt:</strong> <strong>Menü → Kayıtlar</strong> bölümünden <strong>Gerçekçi Mod</strong> başlatabilir, otomatik kayıt sıklığını (Günlük/Haftalık/Aylık) ayarlayabilirsin.</p>
-        </div>
-        <button class="btn primary" data-modal-close="1">Anladım, Oyuna Başla!</button>
-      `
+      `${navHtml}
+       <div class="muted" style="font-size:12.5px;line-height:1.55;min-height:140px;">${tabs[activeTab].body}</div>
+       <button class="btn primary" data-modal-close="1">Anladım, Kapat</button>`,
+      (mBtn) => {
+        if (mBtn.dataset.guideTab !== undefined) {
+          openHowToPlayGuide(Number(mBtn.dataset.guideTab));
+        }
+      }
     );
     localStorage.setItem('al_guide_seen_v2', '1');
   }
@@ -2655,6 +2696,56 @@ export function mountModernApp(root: HTMLElement): void {
           if (mBtn.dataset.confirmFireMech) {
             const res = fireBranchMechanic(state, cid);
             showToast(res.ok ? 'Makine ustası çıkarıldı (tazminat ödendi).' : formatErr(res.error));
+            close();
+            renderHud();
+            renderSheet();
+          }
+        }
+      );
+      return;
+    }
+    if (el.dataset.sellTruckAsk) {
+      const tid = el.dataset.sellTruckAsk;
+      const trk = state.trucks[tid];
+      if (!trk) return;
+      const val = computeTruckResaleValue(trk);
+      const mName = TRUCK_MODEL_MAP[trk.modelId]?.name ?? trk.modelId;
+      openCustomModal(
+        '🚛 Çekici Satış Onayı',
+        `<p class="muted"><strong>#${trk.fleetNumber ?? 1} ${mName}</strong> (Kondisyon %${Math.round(trk.condition)}, ${Math.round(trk.km).toLocaleString('tr-TR')} km) ikinci el değeri olan <strong>+${val.toLocaleString('tr-TR')} ₺</strong> karşılığında satılsın mı?</p>
+         <div class="subtabs">
+           <button class="btn" data-modal-close="1">Vazgeç</button>
+           <button class="btn danger" data-confirm-sell-trk="1">Çekiciyi Sat</button>
+         </div>`,
+        (mBtn, close) => {
+          if (mBtn.dataset.confirmSellTrk) {
+            const res = sellTruck(state, tid);
+            showToast(res.ok ? 'Çekici satıldı!' : formatErr(res.error));
+            close();
+            renderHud();
+            renderSheet();
+          }
+        }
+      );
+      return;
+    }
+    if (el.dataset.sellTrailerAsk) {
+      const trlId = el.dataset.sellTrailerAsk;
+      const trl = state.trailers[trlId];
+      if (!trl) return;
+      const val = computeTrailerResaleValue(trl);
+      const tName = TRAILER_MODEL_MAP[trl.type]?.name ?? trl.type;
+      openCustomModal(
+        '📦 Dorse Satış Onayı',
+        `<p class="muted"><strong>#${trl.fleetNumber ?? 1} ${tName}</strong> (Kondisyon %${Math.round(trl.condition ?? 100)}) ikinci el değeri olan <strong>+${val.toLocaleString('tr-TR')} ₺</strong> karşılığında satılsın mı?</p>
+         <div class="subtabs">
+           <button class="btn" data-modal-close="1">Vazgeç</button>
+           <button class="btn danger" data-confirm-sell-trl="1">Dorseyi Sat</button>
+         </div>`,
+        (mBtn, close) => {
+          if (mBtn.dataset.confirmSellTrl) {
+            const res = sellTrailer(state, trlId);
+            showToast(res.ok ? 'Dorse satıldı!' : formatErr(res.error));
             close();
             renderHud();
             renderSheet();

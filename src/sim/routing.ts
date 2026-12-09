@@ -186,10 +186,13 @@ export function findRoute(
 
       // Otoyol Tercih Et (Hızlı): süreyi önceler, aşırı uzun/masraflı sapmalardan kaçınır
       // Ekonomik / Ücretsiz: yol ücreti + yakıt tüketimini önceler, ücretli otoyoldan kaçınır
+      // Dengeli: süre, yakıt ve otoyol ücretini dengeler
       const edgeWeight =
         preference === 'economic'
           ? segFuelCost + segTollCost * 3.5 + segHours * 45
-          : segHours * 180 + (segFuelCost + segTollCost) * 0.04;
+          : preference === 'balanced'
+            ? segHours * 110 + segFuelCost * 0.65 + segTollCost * 1.15
+            : segHours * 180 + (segFuelCost + segTollCost) * 0.04;
 
       const altCost = distCost[current] + edgeWeight;
       if (distCost[edge.to] === undefined || altCost < distCost[edge.to]) {
