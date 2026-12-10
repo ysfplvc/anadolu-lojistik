@@ -3,6 +3,7 @@ import { MANAGER_NAMES, TENDER_TEMPLATE_MAP } from '../data/competition';
 import {
   calculateDriverTripBonus,
   DRIVER_CERT_MAP,
+  DRIVER_LAST_NAMES,
   ECONOMY,
   GARAGE_LEVELS,
   LOAN_PACKAGE_MAP,
@@ -98,11 +99,10 @@ export interface DriverStatusInfo {
  */
 export function getDriverStatusInfo(state: GameState, driver: Driver): DriverStatusInfo {
   syncDriverWeeklyReset(state, driver);
-  const curWeek = getCalendarWeekKey(state.calendar);
   if ((driver.leaveHoursRemaining ?? 0) > 0) {
     return {
       code: 'on_leave',
-      label: `🏖️ Hafta Tatilinde (${Math.ceil(driver.leaveHoursRemaining ?? 0)}s)`,
+      label: `🏖️ Tatilde (${Math.ceil(driver.leaveHoursRemaining ?? 0)} saat)`,
       canTakeJob: false,
     };
   }
@@ -110,7 +110,7 @@ export function getDriverStatusInfo(state: GameState, driver: Driver): DriverSta
     const restLabel =
       driver.restType === 'short_break'
         ? `☕ Kısa Mola (${Math.round(driver.restHoursRemaining * 60)} dk)`
-        : `😴 Dinleniyor (${driver.restHoursRemaining.toFixed(1)}s)`;
+        : `😴 Dinleniyor (${driver.restHoursRemaining.toFixed(1)} saat)`;
     return { code: 'resting', label: restLabel, canTakeJob: false };
   }
   if (driver.activeTripId) {
@@ -118,7 +118,7 @@ export function getDriverStatusInfo(state: GameState, driver: Driver): DriverSta
     if (trip && trip.loadingHoursRemaining > 0) {
       return {
         code: 'loading',
-        label: `📦 Yükleniyor (${Math.ceil(trip.loadingHoursRemaining)}s)`,
+        label: `📦 Yükleme Yapılıyor (${Math.ceil(trip.loadingHoursRemaining)} saat)`,
         canTakeJob: false,
       };
     }
@@ -126,12 +126,11 @@ export function getDriverStatusInfo(state: GameState, driver: Driver): DriverSta
   }
   if (
     state.gameMode === 'realistic' &&
-    driver.weeklyRestTakenWeekKey !== curWeek &&
     (driver.consecutiveDriveDays ?? 0) >= ECONOMY.maxConsecutiveDriveDays
   ) {
     return {
       code: 'needs_weekly_rest',
-      label: '🏖️ Haftalık 24s Tatil Gerekli',
+      label: '🏖️ 24 saat Tatil Gerekli',
       canTakeJob: false,
     };
   }
@@ -202,7 +201,6 @@ export function canDriverTakeTripHours(
   estimatedDriveHours: number
 ): ActionResult {
   syncDriverWeeklyReset(state, driver);
-  const curWeek = getCalendarWeekKey(state.calendar);
   if (state.gameMode === 'easy') {
     return { ok: true };
   }
@@ -215,10 +213,7 @@ export function canDriverTakeTripHours(
   if (state.gameMode !== 'realistic') {
     return { ok: true };
   }
-  if (
-    driver.weeklyRestTakenWeekKey !== curWeek &&
-    (driver.consecutiveDriveDays ?? 0) >= ECONOMY.maxConsecutiveDriveDays
-  ) {
+  if ((driver.consecutiveDriveDays ?? 0) >= ECONOMY.maxConsecutiveDriveDays) {
     return { ok: false, error: 'driver_needs_weekly_rest' };
   }
   const usedWeekly = driver.weeklyDriveHours ?? 0;
@@ -417,6 +412,9 @@ export function upgradeBranchGarage(state: GameState, cityId: string): ActionRes
   if (state.money < cost) return { ok: false, error: 'insufficient_funds' };
 
   state.money -= cost;
+  state.currentMonthExpenses += cost;
+  state.stats.totalUpkeepCost += cost;
+  state.stats.expenseLivingCost = (state.stats.expenseLivingCost ?? 0) + cost;
   branch.garageLevel = nextLevel;
   return { ok: true };
 }
@@ -464,6 +462,9 @@ export function buyTrailer(
   if (state.money < cost) return { ok: false, error: 'insufficient_funds' };
 
   state.money -= cost;
+  state.currentMonthExpenses += cost;
+  state.stats.totalUpkeepCost += cost;
+  state.stats.expenseLivingCost = (state.stats.expenseLivingCost ?? 0) + cost;
   const id = nextId(state, 'trl');
   const fleetNumber = state.nextTrailerNumber ?? Object.keys(state.trailers).length + 1;
   state.nextTrailerNumber = fleetNumber + 1;
@@ -544,6 +545,9 @@ export function trainDriver(state: GameState, driverId: string, cert: DriverCert
   if (state.money < cost) return { ok: false, error: 'insufficient_funds' };
 
   state.money -= cost;
+  state.currentMonthExpenses += cost;
+  state.stats.totalUpkeepCost += cost;
+  state.stats.expenseLivingCost = (state.stats.expenseLivingCost ?? 0) + cost;
   state.stats.totalUpkeepCost += cost;
   state.stats.expenseTrainingAndFees = (state.stats.expenseTrainingAndFees ?? 0) + cost;
   state.currentMonthExpenses += cost;
@@ -1382,6 +1386,9 @@ export function repairTruck(state: GameState, truckId: string): ActionResult {
   const { cost } = computeRepairCost(state, truck.condition, truck.cityId);
   if (state.money < cost) return { ok: false, error: 'insufficient_funds' };
   state.money -= cost;
+  state.currentMonthExpenses += cost;
+  state.stats.totalUpkeepCost += cost;
+  state.stats.expenseLivingCost = (state.stats.expenseLivingCost ?? 0) + cost;
   state.stats.totalUpkeepCost += cost;
   state.stats.expenseMaintenance = (state.stats.expenseMaintenance ?? 0) + cost;
   state.currentMonthExpenses += cost;
@@ -1705,16 +1712,42 @@ export function enableLifeMode(
   return { ok: true };
 }
 
+const FEMALE_FIRST_NAMES = [
+  'Ayşe', 'Fatma', 'Zeynep', 'Elif', 'Merve', 'Selin', 'Ece', 'Büşra', 'Derya', 'Gamze',
+  'Gizem', 'Ceren', 'Esra', 'Seda', 'Deniz', 'Aslı', 'Melis', 'Tuğba', 'İrem', 'Yağmur',
+];
+const MALE_FIRST_NAMES = [
+  'Mehmet', 'Mustafa', 'Ahmet', 'Ali', 'Hasan', 'Hüseyin', 'İbrahim', 'Murat', 'Ömer', 'Emre',
+  'Burak', 'Can', 'Kerem', 'Serkan', 'Tolga', 'Uğur', 'Volkan', 'Yusuf', 'Kemal', 'Kaan',
+];
+
+function pickHeteroPartnerName(state: GameState, gender: LifeGender): string {
+  const pool =
+    gender === 'male'
+      ? FEMALE_FIRST_NAMES
+      : gender === 'female'
+        ? MALE_FIRST_NAMES
+        : nextRandom(state) < 0.5
+          ? FEMALE_FIRST_NAMES
+          : MALE_FIRST_NAMES;
+  return `${pickOne(state, pool)} ${pickOne(state, DRIVER_LAST_NAMES)}`;
+}
+
 export function meetPartner(state: GameState): ActionResult {
   if (!state.lifeModeEnabled || !state.life) return { ok: false, error: 'life_mode_disabled' };
   if (state.life.relationshipStatus !== 'single') return { ok: false, error: 'already_in_relationship' };
   if (state.money < 2500) return { ok: false, error: 'insufficient_funds' };
   state.money -= 2500;
+  state.currentMonthExpenses += 2500;
+  state.stats.totalUpkeepCost += 2500;
+  state.stats.expenseLivingCost = (state.stats.expenseLivingCost ?? 0) + 2500;
+  const hasCar = state.life.assets.some((a) => a.kind === 'car');
   state.life.relationshipStatus = 'dating';
-  state.life.partnerName = pickFullPersonName(state);
-  state.life.relationshipLevel = 55;
+  state.life.partnerName = pickHeteroPartnerName(state, state.life.gender);
+  state.life.relationshipLevel = hasCar ? 65 : 55;
   state.life.highRelationshipMonths = 0;
-  state.life.happiness = Math.min(100, state.life.happiness + 10);
+  state.life.marriagePromptReady = false;
+  state.life.happiness = Math.min(100, state.life.happiness + (hasCar ? 14 : 10));
   return { ok: true };
 }
 
@@ -1726,9 +1759,22 @@ export function spendQualityTime(
   const cost = target === 'partner' ? 4000 : target === 'family' ? 3000 : 2500;
   if (state.money < cost) return { ok: false, error: 'insufficient_funds' };
   state.money -= cost;
+  state.currentMonthExpenses += cost;
+  state.stats.totalUpkeepCost += cost;
+  state.stats.expenseLivingCost = (state.stats.expenseLivingCost ?? 0) + cost;
+  const hasCar = state.life.assets.some((a) => a.kind === 'car');
   if (target === 'partner' && state.life.relationshipStatus !== 'single') {
-    state.life.relationshipLevel = Math.min(100, state.life.relationshipLevel + 12);
-    state.life.happiness = Math.min(100, state.life.happiness + 7);
+    state.life.relationshipLevel = Math.min(100, state.life.relationshipLevel + (hasCar ? 17 : 12));
+    state.life.happiness = Math.min(100, state.life.happiness + (hasCar ? 10 : 7));
+    if (state.life.relationshipStatus === 'dating' && state.life.relationshipLevel >= 90 && !state.life.marriagePromptReady) {
+      state.life.marriagePromptReady = true;
+      pushNotification(
+        state,
+        'info',
+        'Evlilik Bildirimi!',
+        `${state.life.partnerName} ile ilişkin %90 üzerine çıktı. İstersen Hayat sekmesinden evlenebilirsin!`
+      );
+    }
   } else if (target === 'family') {
     state.life.familyScore = Math.min(100, state.life.familyScore + 12);
     state.life.happiness = Math.min(100, state.life.happiness + 6);
@@ -1742,13 +1788,17 @@ export function spendQualityTime(
 export function marryPartner(state: GameState): ActionResult {
   if (!state.lifeModeEnabled || !state.life) return { ok: false, error: 'life_mode_disabled' };
   if (state.life.relationshipStatus !== 'dating') return { ok: false, error: 'not_dating' };
-  if (state.life.highRelationshipMonths < 12 || state.life.relationshipLevel < 75) {
+  if (state.life.relationshipLevel < 90) {
     return { ok: false, error: 'relationship_not_ready' };
   }
   const weddingCost = 120000;
   if (state.money < weddingCost) return { ok: false, error: 'insufficient_funds' };
   state.money -= weddingCost;
+  state.currentMonthExpenses += weddingCost;
+  state.stats.totalUpkeepCost += weddingCost;
+  state.stats.expenseLivingCost = (state.stats.expenseLivingCost ?? 0) + weddingCost;
   state.life.relationshipStatus = 'married';
+  state.life.marriagePromptReady = false;
   state.life.familyScore = Math.min(100, state.life.familyScore + 20);
   state.life.happiness = Math.min(100, state.life.happiness + 18);
   pushNotification(state, 'info', 'Mutlu Evlilik!', `${state.life.partnerName} ile evlendin!`);
@@ -1761,13 +1811,15 @@ export function buyLifeAsset(state: GameState, catalogId: string): ActionResult 
   if (!def) return { ok: false, error: 'asset_not_found' };
   if (state.money < def.price) return { ok: false, error: 'insufficient_funds' };
   state.money -= def.price;
+  const alreadyOwnsHouse = state.life.assets.some((a) => a.kind === 'house');
+  const monthlyIncome = def.kind === 'house' && alreadyOwnsHouse ? 18000 : def.monthlyIncome;
   const asset: LifeAsset = {
     id: nextId(state, 'ast'),
     kind: def.kind,
-    name: def.name,
+    name: def.kind === 'house' && alreadyOwnsHouse ? 'Kiralık Yatırım Dairesi' : def.name,
     purchasePrice: def.price,
     currentValue: def.price,
-    monthlyIncome: def.monthlyIncome,
+    monthlyIncome,
   };
   state.life.assets.push(asset);
   if (def.kind === 'house') {

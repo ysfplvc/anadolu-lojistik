@@ -38,6 +38,7 @@ import {
   buyLifeAsset,
   buyTrailer,
   buyTruck,
+  canDriverTakeTripHours,
   computeRepairCost,
   computeTrailerResaleValue,
   computeTruckResaleValue,
@@ -119,11 +120,11 @@ import type {
 import { renderBalanceChart, renderRevenueExpenseChart } from './charts';
 import { sound } from './sound';
 
-type NavSection = 'map' | 'jobs' | 'fleet' | 'company' | 'menu';
+type NavSection = 'map' | 'ben' | 'jobs' | 'fleet' | 'company' | 'menu';
 type JobsSubTab = 'spot' | 'contracts' | 'tenders';
 type FleetSubTab = 'trips' | 'drivers' | 'trucks' | 'trailers' | 'service' | 'shop';
 type CompanySubTab = 'branches' | 'overview' | 'bank' | 'market';
-type MenuSubTab = 'profile' | 'alerts' | 'saves' | 'achievements' | 'settings';
+type MenuSubTab = 'profile' | 'alerts' | 'achievements' | 'saves' | 'settings' | 'guide';
 type JobFilterMode = 'all' | 'freelance' | 'tractor_only' | 'full_fleet';
 type JobSortKey = 'reward' | 'distance' | 'rate';
 type SortDir = 'desc' | 'asc';
@@ -141,6 +142,38 @@ export function mountModernApp(root: HTMLElement): void {
   let profileSubTab: 'info' | 'life' = 'info';
   let selectedCompanyLogo = '🚛';
   let expandedDriverId: string | null = null;
+  const expandedHistoryDriverIds = new Set<string>();
+  let selectedWelcomeMode: GameMode = 'realistic';
+  let guideTabIndex = 0;
+
+  const HOW_TO_PLAY_TABS: Array<{ title: string; body: string }> = [
+    {
+      title: '1. Başlangıç & Kariyer',
+      body: `<p><strong>Serbest Şoförlük:</strong> Oyuna araçsız serbest şoför olarak başlarsın. Başka firmaların araçlarıyla yük taşıyarak sermaye ve itibar kazan.</p>
+             <p><strong>Şirket Kuruluşu:</strong> Yeterli nakde ulaşınca <strong>Şirket</strong> sekmesinden şirket adını ve logosunu seçerek Ana Merkezini (HQ) kur, ilk 2. el veya sıfır çekicini ve dorseni alarak filonu büyüt.</p>
+             <p><strong>Oyun Modları:</strong> <em>Kolay Mod</em> (250K ₺, kaza/arıza/geçit kapanması ve mola yok), <em>Normal Mod</em> (150K ₺, kaza/arıza ve 4.5/9 saat günlük mola var), <em>Zor / Gerçekçi Mod</em> (56 saat haftalık / 90 saat iki haftalık AETR ve 24 saat hafta tatili) veya <em>Test Modu</em> (100M ₺) seçebilirsin.</p>`,
+    },
+    {
+      title: '2. İşler, Kontrat & İhale',
+      body: `<p><strong>Spot İşler:</strong> Her ilanda ürün, tonaj, mesafe, süre, maksimum teslim süresi (gecikmede saatlik %1 ceza), çekici/tam filo yakıt masrafı ve ₺/km oranı yer alır. Dorse filtresiyle istediğin yüke hemen ulaşabilirsin.</p>
+             <p><strong>Kontratlar & İhaleler:</strong> Düzenli firma kontratları ve büyük devlet/sanayi ihaleleri çok seferli olup yüksek tamamlama primi ve itibar kazandırır; süresi dolarsa ceza ve itibar kaybı olur.</p>`,
+    },
+    {
+      title: '3. Filo, Bakım & Tamirhane',
+      body: `<p><strong>Kondisyon & Satış:</strong> Her çekici ve dorse <code>#1, #2...</code> şeklinde numaralanır ve %0–100 kondisyona sahiptir. Boştaki araçları kondisyonlarına göre 2. el piyasasında satabilirsin.</p>
+             <p><strong>Tamirhane & Makine Ustası:</strong> Sv.3 şubeye <strong>12.000.000 ₺</strong>'ye özel tamirhane kurabilirsin. Dış serviste 100 birim olan bakım kendi tamirhanemizde <strong>20 birim (%80 ucuz)</strong> taban maliyet + Makine Ustası yetenek indirimiyle yapılır.</p>`,
+    },
+    {
+      title: '4. Şubeler & Müdür Otomasyonu',
+      body: `<p><strong>Garaj Seviyeleri:</strong> Sv.2 şubelerde <strong>%10 Bakım & Yakıt İndirimi</strong> ve Şube Müdürü açılır; Sv.3 (Lojistik Üssü) şubelerde <strong>%20 İndirim</strong> ve <strong>+%12 Hub Gelir Bonusu</strong> aktif olur.</p>
+             <p><strong>Müdür Yapay Zekâsı:</strong> Müdür aday ilanından farklı bonuslu müdürler işe alabilir, Çalışma Modu, Rota Önceliği (Otoyol / Dengeli / Ekonomik) ve Bakım Tercihini belirleyebilirsin.</p>`,
+    },
+    {
+      title: '5. Finans, Kredi, Hayat & Mevzuat',
+      body: `<p><strong>Sürüş Mevzuatı (AETR / Madde 98):</strong> 4,5 saat kesintisiz sürüşte <strong>45 dk</strong> mola, günlük maks <strong>9 saat</strong> sürüşte <strong>9 saat</strong> dinlenme gerekir (Normal modda sadece günlük mola işler). Zor modda takvim haftası (Pzt–Paz) maks <strong>56 saat</strong>, iki haftalık toplam maks <strong>90 saat</strong> ve 6 sürüş günü sonrası <strong>24 saat</strong> hafta tatili uygulanır (şehirde 24 saat beklemek de izin sayılır).</p>
+             <p><strong>Hayat Modu & Krediler:</strong> <strong>Ben → ❤️ Hayat</strong> sekmesinden kişisel giderlerini, %90+ ilişkide evliliği ve ev/araba/arsa/hisse yatırımlarını yönetebilirsin. İşten çıkarmalarda <strong>1 yıllık maaş</strong> tazminat ödenir.</p>`,
+    },
+  ];
   let jobFilter: JobFilterMode = 'all';
   let trailerFilter: TrailerType | 'all' = 'all';
   let jobSortKey: JobSortKey = 'reward';
@@ -152,7 +185,6 @@ export function mountModernApp(root: HTMLElement): void {
   let lastAutoSaveMarker = 0;
   let autoSaveIndex = 0;
   let isPointerDownInSheet = false;
-  let playerFocusedOnce = false;
   let busDestCityId = 'ankara';
   let deferredInstallPrompt: { prompt: () => Promise<void> } | null = null;
   let contextTarget: { type: 'city'; cityId: string } | { type: 'trip'; tripId: string } | null = null;
@@ -169,14 +201,17 @@ export function mountModernApp(root: HTMLElement): void {
           <div class="hud-row">
             <div class="hud-identity">
               <span id="hud-company" class="hud-title">Serbest Şoför</span>
-              <span id="hud-date" class="hud-date"></span>
             </div>
-            <div id="hud-chips" class="hud-chips"></div>
+            <span id="hud-date" class="hud-date"></span>
           </div>
           <div class="hud-speed-strip">
+            <div id="hud-money-wrap"></div>
             <div id="speed-pills" class="speed-pills"></div>
-            <button id="hud-trips-pill" class="hud-trip-pill" style="display:none;"></button>
           </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;pointer-events:auto;">
+          <button id="hud-trips-pill" class="hud-trip-pill" style="display:none;"></button>
+          <div id="hud-chips" class="hud-chips"></div>
         </div>
         <div id="critical-pill" class="critical-pill hidden"></div>
       </header>
@@ -184,8 +219,9 @@ export function mountModernApp(root: HTMLElement): void {
       <div class="map-controls">
         <button id="zoom-in" class="map-ctrl-btn" title="Yakınlaştır">+</button>
         <button id="zoom-out" class="map-ctrl-btn" title="Uzaklaştır">−</button>
-        <button id="zoom-fit" class="map-ctrl-btn" title="Türkiye'yi Ortala">⌖</button>
-        <button id="focus-player" class="map-ctrl-btn" title="Ana Şoföre Odaklan">👤</button>
+        <button id="zoom-fit" class="map-ctrl-btn" title="Türkiye'yi Ortala">🗺️</button>
+        <button id="center-player" class="map-ctrl-btn" title="Şoförü Ortala">🎯</button>
+        <button id="focus-player" class="map-ctrl-btn" title="Ben Kartını Aç">👤</button>
       </div>
 
       <div id="map-legend" class="map-legend collapsed">
@@ -208,15 +244,15 @@ export function mountModernApp(root: HTMLElement): void {
       <section id="sheet-drawer" class="sheet-drawer" aria-hidden="true">
         <div class="sheet-header">
           <span id="sheet-title" class="sheet-title">İşler</span>
-          <button id="sheet-close" class="sheet-close-btn">✕ Harita</button>
+          <button id="sheet-close" class="sheet-close-btn">✕</button>
         </div>
         <div id="sheet-body" class="sheet-body"></div>
       </section>
 
       <nav id="bottom-nav" class="bottom-nav">
-        <button class="nav-item active" data-nav="map">
-          <span class="nav-icon">🗺️</span>
-          <span>Harita</span>
+        <button class="nav-item" data-nav="ben">
+          <span class="nav-icon">👤</span>
+          <span>Ben</span>
         </button>
         <button class="nav-item" data-nav="jobs">
           <span class="nav-icon">📦</span>
@@ -244,6 +280,7 @@ export function mountModernApp(root: HTMLElement): void {
 
   const hudCompany = document.getElementById('hud-company')!;
   const hudDate = document.getElementById('hud-date')!;
+  const hudMoneyWrap = document.getElementById('hud-money-wrap')!;
   const hudChips = document.getElementById('hud-chips')!;
   const speedPills = document.getElementById('speed-pills')!;
   const hudTripsPill = document.getElementById('hud-trips-pill') as HTMLButtonElement;
@@ -531,8 +568,12 @@ export function mountModernApp(root: HTMLElement): void {
     modernShell.classList.add('has-context');
   }
 
-  function openSection(section: NavSection): void {
-    activeNav = section;
+  function openSection(section: NavSection, allowToggle = false): void {
+    if (allowToggle && section !== 'map' && activeNav === section) {
+      activeNav = 'map';
+    } else {
+      activeNav = section;
+    }
     bottomNav.querySelectorAll<HTMLButtonElement>('.nav-item').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.nav === activeNav);
     });
@@ -553,7 +594,6 @@ export function mountModernApp(root: HTMLElement): void {
 
   const mapRenderer = new TurkeyMapRenderer(document.getElementById('map-root')!, (cityId) => {
     selectedCityId = cityId;
-    playerFocusedOnce = false;
     followTripId = null;
     mapRenderer.setFollowTrip(null);
     if (activeNav !== 'map') {
@@ -907,8 +947,8 @@ export function mountModernApp(root: HTMLElement): void {
     const alertClass = critAlerts.length > 0 ? 'danger' : warnCount > 0 ? 'warning' : '';
     const notifCount = state.notifications.length;
 
+    hudMoneyWrap.innerHTML = `<button class="hud-chip ${moneyClass}" data-hud-jump="company:overview">💰 ${Math.round(state.money).toLocaleString('tr-TR')} ₺</button>`;
     hudChips.innerHTML = `
-      <button class="hud-chip ${moneyClass}" data-hud-jump="company:overview">💰 ${Math.round(state.money).toLocaleString('tr-TR')} ₺</button>
       <button class="hud-chip ${alertClass}" data-hud-jump="menu:alerts" title="Uyarılar ve Bildirimler">🔔 ${alerts.length}${notifCount > 0 ? ` • ${notifCount}` : ''}</button>
       <button class="hud-theme-btn" data-hud-theme="1" title="Aydınlık / Karanlık Mod">${theme === 'dark' ? '☀️' : '🌙'}</button>
     `;
@@ -1239,40 +1279,46 @@ export function mountModernApp(root: HTMLElement): void {
               const reqCert = TRAILER_REQUIRED_CERT[j.trailerType];
               const shownReward = getEffectiveReward(j);
               const ratePerKm = (shownReward / Math.max(1, j.distanceKm)).toFixed(1);
-              const canFreelance = !player.activeTripId && !player.assignedTruckId && player.cityId === j.originCityId;
+              const estGameHours = Math.max(1, Math.ceil(j.distanceKm / 76));
+              const maxDeliveryH =
+                j.maxDeliveryHours ?? estimateMaxDeliveryHours(j.distanceKm, j.trailerType, j.isBorderCargo);
 
               const matchingFullTruck = fullFleetTrucks.find((trk) => {
                 const trl = state.trailers[trk.trailerId!];
                 const drv = state.drivers[trk.driverId!];
                 if (!trl || !drv || trl.type !== j.trailerType) return false;
+                if (!canDriverTakeTripHours(state, drv, estGameHours).ok) return false;
                 return !reqCert || drv.certifications.includes(reqCert);
               });
 
               const matchingTractorTruck = tractorOnlyTrucks.find((trk) => {
                 const drv = state.drivers[trk.driverId!];
                 if (!drv) return false;
+                if (!canDriverTakeTripHours(state, drv, estGameHours).ok) return false;
                 return !reqCert || drv.certifications.includes(reqCert);
               });
 
+              const playerHoursOk = canDriverTakeTripHours(state, player, estGameHours).ok;
+              const canFreelance =
+                !player.activeTripId && !player.assignedTruckId && player.cityId === j.originCityId && playerHoursOk;
+              const freelanceLockReason = !playerHoursOk ? getDriverStatusInfo(state, player).label : '';
+
               let actionBtn = '';
               if (jobFilter === 'full_fleet') {
-                actionBtn = `<button class="btn ${matchingFullTruck ? 'primary' : ''}" data-dispatch-truck="${matchingFullTruck?.id ?? ''}" data-job="${j.id}" ${matchingFullTruck ? '' : 'disabled'}>Tam Filo Gönder</button>`;
+                actionBtn = `<button class="btn ${matchingFullTruck ? 'primary' : ''}" data-dispatch-truck="${matchingFullTruck?.id ?? ''}" data-job="${j.id}" ${matchingFullTruck ? '' : 'disabled'}>${matchingFullTruck ? 'Tam Filo Gönder' : 'Uygun Tır/Sürücü Yok'}</button>`;
               } else if (jobFilter === 'tractor_only') {
-                actionBtn = `<button class="btn ${matchingTractorTruck ? 'primary' : ''}" data-dispatch-tractor="${matchingTractorTruck?.id ?? ''}" data-job="${j.id}" ${matchingTractorTruck ? '' : 'disabled'}>Çekiciyle Al</button>`;
+                actionBtn = `<button class="btn ${matchingTractorTruck ? 'primary' : ''}" data-dispatch-tractor="${matchingTractorTruck?.id ?? ''}" data-job="${j.id}" ${matchingTractorTruck ? '' : 'disabled'}>${matchingTractorTruck ? 'Çekiciyle Al' : 'Uygun Çekici/Sürücü Yok'}</button>`;
               } else if (jobFilter === 'freelance') {
-                actionBtn = `<button class="btn ${canFreelance ? 'primary' : ''}" data-freelance-job="${j.id}" ${canFreelance ? '' : 'disabled'}>Serbest Al</button>`;
+                actionBtn = `<button class="btn ${canFreelance ? 'primary' : ''}" data-freelance-job="${j.id}" ${canFreelance ? '' : 'disabled'}>${freelanceLockReason || 'Serbest Al'}</button>`;
               } else if (matchingFullTruck) {
                 actionBtn = `<button class="btn primary" data-dispatch-truck="${matchingFullTruck.id}" data-job="${j.id}">Tam Filo • ${j.grossReward.toLocaleString('tr-TR')} ₺</button>`;
               } else if (matchingTractorTruck) {
                 actionBtn = `<button class="btn primary" data-dispatch-tractor="${matchingTractorTruck.id}" data-job="${j.id}">Çekiciyle Al • ${j.tractorOnlyReward.toLocaleString('tr-TR')} ₺</button>`;
               } else {
-                actionBtn = `<button class="btn ${canFreelance ? 'primary' : ''}" data-freelance-job="${j.id}" ${canFreelance ? '' : 'disabled'}>Serbest Al • ${j.freelancerReward.toLocaleString('tr-TR')} ₺</button>`;
+                actionBtn = `<button class="btn ${canFreelance ? 'primary' : ''}" data-freelance-job="${j.id}" ${canFreelance ? '' : 'disabled'}>${freelanceLockReason ? `${freelanceLockReason} (Alınamaz)` : `Serbest Al • ${j.freelancerReward.toLocaleString('tr-TR')} ₺`}</button>`;
               }
 
               const weightTons = estimateCargoWeightTons(j.trailerType, j.cargoName, j.distanceKm);
-              const estGameHours = Math.max(1, Math.ceil(j.distanceKm / 76));
-              const maxDeliveryH =
-                j.maxDeliveryHours ?? estimateMaxDeliveryHours(j.distanceKm, j.trailerType, j.isBorderCargo);
               const refTruck = matchingFullTruck ?? matchingTractorTruck ?? Object.values(state.trucks)[0];
               const refModel = refTruck ? TRUCK_MODEL_MAP[refTruck.modelId] : TRUCK_MODELS[1];
               const fuelPer100 = refModel?.fuelPer100Km ?? 32;
@@ -1296,8 +1342,8 @@ export function mountModernApp(root: HTMLElement): void {
                     <span class="badge">${j.isBorderCargo ? '🛂 Sınır • ' : ''}${trlName}${reqCert ? ` (${DRIVER_CERT_MAP[reqCert].shortLabel})` : ''}</span>
                   </div>
                   <div class="muted" style="font-size:12px;">
-                    Mesafe: <strong>${j.distanceKm} km</strong> • Süre: <strong>~${estGameHours}s</strong> • Maks. Teslim: <strong>~${maxDeliveryH}s</strong> • Oran: <strong>${ratePerKm} ₺/km</strong><br/>
-                    Yakıt (Çekici): ~${estFuelTractorOnly.toLocaleString('tr-TR')} ₺ • Yakıt (Tam Filo): ~${estFuelFullFleet.toLocaleString('tr-TR')} ₺
+                    Mesafe: <strong>${j.distanceKm} km</strong> • Süre: <strong>~${estGameHours} saat</strong> • Maks. Teslim: <strong>~${maxDeliveryH} saat</strong> • Oran: <strong>${ratePerKm} ₺/km</strong><br/>
+                    Yakıt Masrafı: Çekici ile <strong>~${estFuelTractorOnly.toLocaleString('tr-TR')} ₺</strong> • Tam Filo ile <strong>~${estFuelFullFleet.toLocaleString('tr-TR')} ₺</strong>
                   </div>
                   ${warningsHtml}
                   ${actionBtn}
@@ -1335,8 +1381,35 @@ export function mountModernApp(root: HTMLElement): void {
 
     if (fleetSubTab === 'trips') {
       const activeTrips = Object.values(state.activeTrips);
+      const playerRecent3 = (state.drivers['player']?.recentTrips ?? []).slice(0, 3);
+      const totalRoadKm = Math.round(
+        (state.stats.totalCargoKm ?? 0) +
+          (state.stats.totalDeadheadKm ?? 0) +
+          (state.drivers['player']?.totalDistanceKm ?? 0)
+      );
+      const summaryCard = `
+        <div class="card" style="padding:10px;">
+          <div class="row">
+            <strong class="card-title">🛣️ Toplam Yapılan Yol</strong>
+            <strong style="color:var(--accent);">${totalRoadKm.toLocaleString('tr-TR')} km</strong>
+          </div>
+          ${
+            playerRecent3.length > 0
+              ? `<div style="margin-top:6px;border-top:1px solid var(--border-color);padding-top:5px;">
+                   <div class="muted" style="font-size:11px;margin-bottom:3px;">Son 3 Seferim</div>
+                   ${playerRecent3
+                     .map(
+                       (rt) =>
+                         `<div class="row" style="font-size:12px;"><span>${CITY_MAP[rt.originCityId]?.name ?? rt.originCityId} → ${CITY_MAP[rt.destCityId]?.name ?? rt.destCityId} (${rt.distanceKm} km)</span><strong style="color:var(--success);">+${rt.revenue.toLocaleString('tr-TR')} ₺</strong></div>`
+                     )
+                     .join('')}
+                 </div>`
+              : ''
+          }
+        </div>
+      `;
       if (activeTrips.length === 0) {
-        return `${subNav}<div class="card"><strong class="card-title">Yoldaki Seferler</strong><p class="muted">Şu an yolda aktif sefer yok. <strong>İşler</strong> bölümünden yeni sefer başlatabilirsin.</p></div>`;
+        return `${subNav}${summaryCard}<div class="card"><strong class="card-title">Yoldaki Seferler</strong><p class="muted">Şu an yolda aktif sefer yok. <strong>İşler</strong> bölümünden yeni sefer başlatabilirsin.</p></div>`;
       }
       const cards = activeTrips
         .map((tr) => {
@@ -1351,12 +1424,12 @@ export function mountModernApp(root: HTMLElement): void {
           const liveSeg = getTripSegmentState(state, tr);
           const currentSpeedKmh = isLoading || isResting ? 0 : Math.round(liveSeg.speedKmh);
           const statusBadge = isLoading
-            ? `📦 Yükleniyor (${tr.loadingHoursRemaining.toFixed(1)}s)`
+            ? `📦 Yükleniyor (${tr.loadingHoursRemaining.toFixed(1)} saat)`
             : isResting
-              ? `😴 Mola (${Math.ceil(drv!.restHoursRemaining)}s)`
+              ? `😴 Mola (${Math.ceil(drv!.restHoursRemaining)} saat)`
               : tr.kind === 'driver_transfer'
                 ? '🚌 Yolculukta'
-                : `🟢 Sürüşte (Molaya ${hoursToBreak.toFixed(1)}s)`;
+                : `🟢 Sürüşte (Molaya ${hoursToBreak.toFixed(1)} saat)`;
           const weightTons =
             tr.kind === 'deadhead' || tr.kind === 'driver_transfer'
               ? 0
@@ -1645,7 +1718,7 @@ export function mountModernApp(root: HTMLElement): void {
               <div class="row" style="cursor:pointer;" data-toggle-driver-card="${d.id}">
                 <strong class="card-title"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${drvColor};margin-right:6px;"></span>${d.name}${d.isPlayer ? ' (Sen)' : ''}</strong>
                 <div style="display:flex;gap:6px;align-items:center;">
-                  <span class="badge">${d.activeTripId ? 'Yolda' : dCity}</span>
+                  ${d.activeTripId ? `<button type="button" class="badge" style="cursor:pointer;" data-focus-active-trip="${d.activeTripId}" title="Yoldaki konumu göster">🚛 Yolda</button>` : `<span class="badge">${dCity}</span>`}
                   <button class="btn" style="min-height:26px;padding:2px 8px;font-size:11px;" data-focus-driver-city="${d.cityId}" title="Haritada Ortala">📍</button>
                 </div>
               </div>
@@ -1655,12 +1728,12 @@ export function mountModernApp(root: HTMLElement): void {
               </div>
               <div class="progress-track" style="height:5px;"><div class="progress-fill" style="width:${xpPct}%; background:${drvColor};"></div></div>
               <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:6px 8px;border-radius:8px;border:1px solid ${tachoBorder};background:${tachoBg};font-size:11px;">
-                <div><span class="muted">Kesintisiz</span><br><strong>${contH.toFixed(1)} / 4.5s</strong></div>
-                <div><span class="muted">Günlük</span><br><strong>${d.driveHoursSinceRest.toFixed(1)} / 9s</strong></div>
-                <div><span class="muted">Haftalık</span><br><strong>${weeklyH.toFixed(1)} / ${ECONOMY.tachographWeeklyMaxHours}s</strong></div>
-                <div><span class="muted">2 Haftalık</span><br><strong>${biweeklyH.toFixed(1)} / ${ECONOMY.tachographBiweeklyMaxHours}s</strong></div>
+                <div><span class="muted">Kesintisiz</span><br><strong>${contH.toFixed(1)} / 4.5 saat</strong></div>
+                <div><span class="muted">Günlük</span><br><strong>${d.driveHoursSinceRest.toFixed(1)} / 9 saat</strong></div>
+                <div><span class="muted">Haftalık</span><br><strong>${weeklyH.toFixed(1)} / ${ECONOMY.tachographWeeklyMaxHours} saat</strong></div>
+                <div><span class="muted">2 Haftalık</span><br><strong>${biweeklyH.toFixed(1)} / ${ECONOMY.tachographBiweeklyMaxHours} saat</strong></div>
                 <div><span class="muted">Sürüş Günü</span><br><strong>${d.consecutiveDriveDays ?? 0} / ${ECONOMY.maxConsecutiveDriveDays} gün</strong></div>
-                <div><span class="muted">Hafta Tatili</span><br><strong>${(d.leaveHoursRemaining ?? 0) > 0 ? `${Math.ceil(d.leaveHoursRemaining ?? 0)}s` : `${Math.round(d.idleHoursInCity ?? 0)}/24s`}</strong></div>
+                <div><span class="muted">Hafta Tatili</span><br><strong>${(d.leaveHoursRemaining ?? 0) > 0 ? `${Math.ceil(d.leaveHoursRemaining ?? 0)} saat` : `${Math.round(d.idleHoursInCity ?? 0)}/24 saat`}</strong></div>
               </div>
               <div class="stat-grid" style="margin-top:4px;${isExpanded ? '' : 'display:none;'}">
                 <div class="stat-box"><div class="label">Sefer / Mesafe</div><div class="value" style="font-size:12.5px;">${d.completedJobs} • ${Math.round(d.totalDistanceKm ?? 0).toLocaleString('tr-TR')} km</div></div>
@@ -1691,7 +1764,10 @@ export function mountModernApp(root: HTMLElement): void {
                        </div>
                        ${
                          olderTripsHtml
-                           ? `<details style="margin-top:4px;"><summary class="muted" style="font-size:11px;cursor:pointer;">📜 Sürüş Geçmişi (${allRecent.length - 1} önceki sefer)</summary><div style="margin-top:4px;display:flex;flex-direction:column;gap:2px;">${olderTripsHtml}</div></details>`
+                           ? `<div style="margin-top:4px;">
+                                <button class="btn" style="min-height:26px;padding:2px 8px;font-size:11px;" data-toggle-history="${d.id}">${expandedHistoryDriverIds.has(d.id) ? '▲ Sürüş Geçmişini Gizle' : `📜 Sürüş Geçmişi (${allRecent.length - 1} önceki sefer)`}</button>
+                                ${expandedHistoryDriverIds.has(d.id) ? `<div style="margin-top:4px;display:flex;flex-direction:column;gap:2px;">${olderTripsHtml}</div>` : ''}
+                              </div>`
                            : ''
                        }
                      </div>`
@@ -2026,6 +2102,7 @@ export function mountModernApp(root: HTMLElement): void {
     const revContract = Math.round(st.revenueContract ?? 0);
     const revTender = Math.round(st.revenueTender ?? 0);
     const revFreelance = Math.round(st.revenueFreelance ?? 0);
+    const revLife = Math.round(st.revenueLifeAssets ?? 0);
     const totRev = Math.round(st.totalRevenue);
 
     const expFuel = Math.round(st.totalFuelCost);
@@ -2036,6 +2113,7 @@ export function mountModernApp(root: HTMLElement): void {
     const expRent = Math.round(st.expenseGarageRent ?? st.totalUpkeepCost);
     const expFees = Math.round(st.expenseTrainingAndFees ?? 0);
     const expIncidents = Math.round(st.expenseIncidents ?? 0);
+    const expLiving = Math.round(st.expenseLivingCost ?? 0);
     const insSaved = Math.round(st.insuranceSavedTotal ?? 0);
     const expLoanInt = Math.round(st.totalLoanInterestPaid);
     const totExp = Math.round(st.totalFuelCost + st.totalTollCost + st.totalSalaryCost + st.totalUpkeepCost + st.totalLoanInterestPaid);
@@ -2060,6 +2138,7 @@ export function mountModernApp(root: HTMLElement): void {
         <div class="row" style="font-size:12.5px;"><span>📑 Kontratlar</span><strong>${revContract.toLocaleString('tr-TR')} ₺</strong></div>
         <div class="row" style="font-size:12.5px;"><span>🏛️ Büyük İhaleler</span><strong>${revTender.toLocaleString('tr-TR')} ₺</strong></div>
         <div class="row" style="font-size:12.5px;"><span>👤 Serbest Şoför</span><strong>${revFreelance.toLocaleString('tr-TR')} ₺</strong></div>
+        ${revLife > 0 ? `<div class="row" style="font-size:12.5px;"><span>🏡 Kişisel Varlık Kira/Temettü</span><strong>${revLife.toLocaleString('tr-TR')} ₺</strong></div>` : ''}
         <div class="row" style="font-size:13px;border-top:1px solid var(--border-color);padding-top:4px;margin-top:4px;"><strong>Toplam Gelir</strong><strong style="color:var(--success);">${totRev.toLocaleString('tr-TR')} ₺</strong></div>
 
         <div class="muted" style="font-size:12px;margin-top:8px;"><strong>Giderler</strong></div>
@@ -2070,6 +2149,7 @@ export function mountModernApp(root: HTMLElement): void {
         <div class="row" style="font-size:12.5px;"><span>🔧 Km Bakım & Lastik</span><strong>-${expMaint.toLocaleString('tr-TR')} ₺</strong></div>
         <div class="row" style="font-size:12.5px;"><span>🏢 Garaj Kirası & Sabit Gider</span><strong>-${expRent.toLocaleString('tr-TR')} ₺</strong></div>
         <div class="row" style="font-size:12.5px;"><span>🎓 Eğitim, İşe Alım & Ceza</span><strong>-${expFees.toLocaleString('tr-TR')} ₺</strong></div>
+        ${expLiving > 0 ? `<div class="row" style="font-size:12.5px;"><span>🏠 Kişisel Yaşam & Kira Gideri</span><strong>-${expLiving.toLocaleString('tr-TR')} ₺</strong></div>` : ''}
         <div class="row" style="font-size:12.5px;"><span>🚨 Kaza & Arıza (${st.incidentAccidentCount ?? 0} kaza, ${st.incidentBreakdownCount ?? 0} arıza)</span><strong>-${expIncidents.toLocaleString('tr-TR')} ₺</strong></div>
         <div class="row" style="font-size:12.5px;"><span>🏦 Kredi Faizi</span><strong>-${expLoanInt.toLocaleString('tr-TR')} ₺</strong></div>
         ${insSaved > 0 ? `<div class="row" style="font-size:12px;color:var(--success);"><span>🛡️ Sigortanın Karşıladığı Hasar</span><strong>+${insSaved.toLocaleString('tr-TR')} ₺</strong></div>` : ''}
@@ -2085,17 +2165,20 @@ export function mountModernApp(root: HTMLElement): void {
     `;
   }
 
-  function renderMenuSection(): string {
-    const subNav = `
+  function renderMenuSection(showSubNav = true): string {
+    const subNav = showSubNav
+      ? `
       <div class="subtabs-scroll">
         <button class="btn ${menuSubTab === 'profile' ? 'primary' : ''}" data-menu-sub="profile">👤 Ben</button>
         <button class="btn ${menuSubTab === 'alerts' ? 'primary' : ''}" data-menu-sub="alerts">🔔 Uyarılar</button>
-        <button class="btn ${menuSubTab === 'saves' ? 'primary' : ''}" data-menu-sub="saves">💾 Kayıtlar</button>
         <button class="btn ${menuSubTab === 'achievements' ? 'primary' : ''}" data-menu-sub="achievements">🏆 Başarımlar</button>
+        <button class="btn ${menuSubTab === 'saves' ? 'primary' : ''}" data-menu-sub="saves">💾 Kayıtlar</button>
         <button class="btn ${menuSubTab === 'settings' ? 'primary' : ''}" data-menu-sub="settings">⚙️ Ayarlar</button>
+        <button class="btn ${menuSubTab === 'guide' ? 'primary' : ''}" data-menu-sub="guide">📖 Rehber</button>
         <button class="btn" data-return-welcome="1">🏠 Ana Menü</button>
       </div>
-    `;
+    `
+      : '';
 
     if (menuSubTab === 'alerts') {
       const liveAlerts = computeLiveAlerts(state);
@@ -2219,20 +2302,36 @@ export function mountModernApp(root: HTMLElement): void {
       `;
     }
 
+    if (menuSubTab === 'guide') {
+      const navHtml = `<div class="filter-row" style="margin-bottom:6px;">${HOW_TO_PLAY_TABS.map(
+        (tb, idx) =>
+          `<button class="filter-btn ${idx === guideTabIndex ? 'active' : ''}" data-guide-inline-tab="${idx}">${tb.title}</button>`
+      ).join('')}</div>`;
+      return `
+        ${subNav}
+        <div class="card">
+          <strong class="card-title">📖 Anadolu Lojistik — Nasıl Oynanır?</strong>
+          ${navHtml}
+          <div class="muted" style="font-size:12.5px;line-height:1.55;display:flex;flex-direction:column;gap:8px;">
+            ${HOW_TO_PLAY_TABS[guideTabIndex].body}
+          </div>
+        </div>
+      `;
+    }
+
     if (menuSubTab === 'settings') {
       return `
         ${subNav}
         <div class="card">
-          <strong class="card-title">Görünüm ve Ses</strong>
-          <div class="subtabs">
-            <button id="modern-theme-btn" class="btn">${theme === 'dark' ? '☀️ Açık Tema' : '🌙 Koyu Tema'}</button>
-            <button id="modern-sound-btn" class="btn">${sound.isEnabled() ? '🔊 Ses Açık' : '🔇 Ses Kapalı'}</button>
+          <strong class="card-title">⚙️ Ayarlar</strong>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <button id="modern-theme-btn" class="btn" style="width:100%;justify-content:space-between;"><span>Tema</span><strong>${theme === 'dark' ? '☀️ Açık Temaya Geç' : '🌙 Koyu Temaya Geç'}</strong></button>
+            <button id="modern-sound-btn" class="btn" style="width:100%;justify-content:space-between;"><span>Ses Efektleri</span><strong>${sound.isEnabled() ? '🔊 Açık' : '🔇 Kapalı'}</strong></button>
+            <label class="row" style="padding:8px 10px;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-card);cursor:pointer;">
+              <span>Kritik uyarıda oyunu duraklat</span>
+              <input type="checkbox" id="auto-pause-toggle" ${state.autoPauseOnCritical ? 'checked' : ''} />
+            </label>
           </div>
-          <label class="row" style="padding-top:6px; cursor:pointer;">
-            <span class="muted">Kritik uyarıda oyunu duraklat</span>
-            <input type="checkbox" id="auto-pause-toggle" ${state.autoPauseOnCritical ? 'checked' : ''} />
-          </label>
-          <button id="open-how-to-play" class="btn">📖 Nasıl Oynanır Rehberi</button>
           <button id="open-map-editor" class="btn primary">🛠️ Harita Editörünü Aç (Yol/Şehir Düzenle)</button>
           <button id="pwa-install" class="btn primary" style="display:${deferredInstallPrompt ? 'inline-flex' : 'none'};">📲 Uygulamayı Cihaza Kur</button>
         </div>
@@ -2363,36 +2462,66 @@ export function mountModernApp(root: HTMLElement): void {
       `;
     }
 
+    const isOnLeave = pStatusInfo.code === 'on_leave' || pStatusInfo.code === 'needs_weekly_rest';
+    const pActiveTrip = p.activeTripId ? state.activeTrips[p.activeTripId] : undefined;
+    const pLiveSeg = pActiveTrip ? getTripSegmentState(state, pActiveTrip) : null;
+    const pRemKm = pActiveTrip ? Math.max(0, Math.round(pActiveTrip.totalDistanceKm - pActiveTrip.traveledKm)) : 0;
+    const pEtaHours = pActiveTrip ? Math.max(1, Math.ceil(pRemKm / Math.max(pActiveTrip.avgSpeedKmh, 20))) : 0;
+    const pLiveSpeed = pActiveTrip && !isLoading && !isResting && !isOnLeave ? Math.round(pLiveSeg?.speedKmh ?? 0) : 0;
+
     const creditLabel = state.creditScore >= 75 ? 'Güvenilir' : state.creditScore >= 50 ? 'Orta' : 'Riskli';
     const tachoDetail =
       state.gameMode === 'easy'
         ? '<span style="color:var(--success);font-weight:700;">Kolay Mod (Sınırsız)</span>'
         : `
           <div style="font-size:11.5px;line-height:1.45;">
-            <div>Kesintisiz: <strong>${pCont.toFixed(1)} / 4.5s</strong> • Günlük: <strong>${p.driveHoursSinceRest.toFixed(1)} / 9s</strong></div>
-            <div>Haftalık: <strong>${pWeekly.toFixed(1)} / ${ECONOMY.tachographWeeklyMaxHours}s</strong> • 2H: <strong>${pBiweekly.toFixed(1)} / ${ECONOMY.tachographBiweeklyMaxHours}s</strong></div>
+            <div>Kesintisiz: <strong>${pCont.toFixed(1)} / 4.5 saat</strong></div>
+            <div>Günlük: <strong>${p.driveHoursSinceRest.toFixed(1)} / 9 saat</strong></div>
+            <div>Haftalık: <strong>${pWeekly.toFixed(1)} / ${ECONOMY.tachographWeeklyMaxHours} saat</strong></div>
+            <div>2 Haftalık: <strong>${pBiweekly.toFixed(1)} / ${ECONOMY.tachographBiweeklyMaxHours} saat</strong></div>
             <div class="muted" style="font-size:10.5px;">Sürüş Günü: ${p.consecutiveDriveDays ?? 0}/${ECONOMY.maxConsecutiveDriveDays} • ${statusLabel}</div>
           </div>
         `;
+
+    const activeTripBox = pActiveTrip
+      ? `
+        <div style="padding:8px 10px;border-radius:10px;background:var(--bg-app);border:1px solid var(--border-color);font-size:12px;">
+          <div class="row">
+            <strong>🚛 ${CITY_MAP[pActiveTrip.originCityId]?.name ?? pActiveTrip.originCityId} → ${CITY_MAP[pActiveTrip.destCityId]?.name ?? pActiveTrip.destCityId}</strong>
+            <strong style="color:var(--accent);">${pLiveSpeed} km/s</strong>
+          </div>
+          <div class="muted" style="font-size:11.5px;margin-top:2px;">
+            Kalan: <strong>${pRemKm} km</strong> • Tahmini Varış: <strong>~${pEtaHours} saat</strong> • ${pActiveTrip.cargoName}
+          </div>
+        </div>
+      `
+      : '';
 
     return `
       ${subNav}
       ${profileNav}
       <div class="card" style="gap:10px;">
-        <div class="row">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <div style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;">
             <strong class="card-title">👤 ${p.name}</strong>
-            <span class="badge">📍 ${pCity}</span>
+            ${
+              pActiveTrip
+                ? `<button type="button" class="badge ok" style="cursor:pointer;white-space:nowrap;" data-focus-active-trip="${pActiveTrip.id}" title="Yoldaki konumu haritada göster">🚛 Yolda</button>`
+                : `<button type="button" class="badge" style="cursor:pointer;white-space:nowrap;" data-open-city-jobs="${p.cityId}" title="Bu şehirdeki iş ilanlarını aç">📍 ${pCity}</button>`
+            }
           </div>
-          <span class="badge ${isWorking ? 'ok' : isResting ? 'warn' : ''}">${statusLabel}</span>
+          <span class="badge ${isWorking ? 'ok' : isResting || isOnLeave ? 'warn' : ''}" style="white-space:nowrap;align-self:flex-start;">${statusLabel}</span>
         </div>
 
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;border-radius:10px;background:var(--bg-app);border:1px solid var(--border-color);font-size:11.5px;">
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding:6px 8px;border-radius:10px;background:var(--bg-app);border:1px solid var(--border-color);font-size:11px;">
           <span class="muted">Şoför Durumu:</span>
           <span class="badge ${isWorking ? 'ok' : ''}" style="opacity:${isWorking ? 1 : 0.45};">● Çalışıyor</span>
           <span class="badge ${isResting ? 'warn' : ''}" style="opacity:${isResting ? 1 : 0.45};">💤 Dinleniyor</span>
-          <span class="badge ${isLoading ? 'warn' : ''}" style="opacity:${isLoading ? 1 : 0.45};">📦 Yükleme</span>
+          <span class="badge ${isLoading ? 'warn' : ''}" style="opacity:${isLoading ? 1 : 0.45};">📦 Yükleme Yapılıyor</span>
+          <span class="badge ${isOnLeave ? 'warn' : ''}" style="opacity:${isOnLeave ? 1 : 0.45};">🏖️ Tatilde</span>
         </div>
+
+        ${activeTripBox}
 
         <div class="stat-grid">
           <div class="stat-box">
@@ -2419,7 +2548,7 @@ export function mountModernApp(root: HTMLElement): void {
         <strong class="card-title">🚌 Şehirlerarası Otobüs Transferi</strong>
         <select id="profile-bus-city" class="select">${cityOpts}</select>
         <div class="row">
-          <span class="muted">${busRoute ? `${busRoute.totalDistanceKm} km • ~${busHours}s • ${busCost.toLocaleString('tr-TR')} ₺` : 'Rota yok'}</span>
+          <span class="muted">${busRoute ? `${busRoute.totalDistanceKm} km • ~${busHours} saat • ${busCost.toLocaleString('tr-TR')} ₺` : 'Rota yok'}</span>
           <button class="btn primary" data-transfer-driver="player" data-dest="${busDestCityId}" ${canTakeBus ? '' : 'disabled'}>Bilet Al</button>
         </div>
       </div>
@@ -2427,7 +2556,11 @@ export function mountModernApp(root: HTMLElement): void {
   }
 
   function renderSheet(): void {
-    if (activeNav === 'jobs') {
+    if (activeNav === 'ben') {
+      sheetTitle.textContent = '👤 Ben';
+      menuSubTab = 'profile';
+      sheetBody.innerHTML = renderMenuSection(false);
+    } else if (activeNav === 'jobs') {
       sheetTitle.textContent = '📦 İşler ve İhaleler';
       sheetBody.innerHTML = renderJobsSection();
     } else if (activeNav === 'fleet') {
@@ -2438,24 +2571,14 @@ export function mountModernApp(root: HTMLElement): void {
       sheetBody.innerHTML = renderCompanySection();
     } else if (activeNav === 'menu') {
       sheetTitle.textContent = '☰ Menü';
-      sheetBody.innerHTML = renderMenuSection();
+      sheetBody.innerHTML = renderMenuSection(true);
     }
   }
 
   function handleFocusPlayerAction(): void {
-    const p = state.drivers['player'];
-    if (playerFocusedOnce) {
-      playerFocusedOnce = false;
-      sound.playClick();
-      menuSubTab = 'profile';
-      openSection('menu');
-      return;
-    }
-    selectedCityId = p.cityId;
-    mapRenderer.focusOnPlayer(state);
-    playerFocusedOnce = true;
     sound.playClick();
-    showToast(`Konumuna odaklandı (${CITY_MAP[p.cityId]?.name ?? p.cityId}) • Profil için tekrar bas`);
+    menuSubTab = 'profile';
+    openSection('ben');
   }
 
   // ---- Olay Dinleyicileri ----
@@ -2463,7 +2586,7 @@ export function mountModernApp(root: HTMLElement): void {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-nav]');
     if (!btn?.dataset.nav) return;
     sound.playClick();
-    openSection(btn.dataset.nav as NavSection);
+    openSection(btn.dataset.nav as NavSection, true);
   });
 
   document.getElementById('sheet-close')!.addEventListener('click', () => {
@@ -2478,6 +2601,10 @@ export function mountModernApp(root: HTMLElement): void {
   document.getElementById('zoom-in')!.addEventListener('click', () => mapRenderer.zoomBy(1.25));
   document.getElementById('zoom-out')!.addEventListener('click', () => mapRenderer.zoomBy(0.8));
   document.getElementById('zoom-fit')!.addEventListener('click', () => mapRenderer.fitTurkey());
+  document.getElementById('center-player')!.addEventListener('click', () => {
+    sound.playClick();
+    mapRenderer.focusOnPlayer(state);
+  });
   document.getElementById('focus-player')!.addEventListener('click', handleFocusPlayerAction);
 
   hudTripsPill.addEventListener('click', () => {
@@ -2559,44 +2686,14 @@ export function mountModernApp(root: HTMLElement): void {
   }
 
   function openHowToPlayGuide(activeTab = 0): void {
-    const tabs: Array<{ title: string; body: string }> = [
-      {
-        title: '1. Başlangıç & Kariyer',
-        body: `<p><strong>Serbest Şoförlük:</strong> Oyuna araçsız serbest şoför olarak başlarsın. Başka firmaların araçlarıyla yük taşıyarak sermaye ve itibar kazan.</p>
-               <p><strong>Şirket Kuruluşu:</strong> Yeterli nakde ulaşınca <strong>Şirket</strong> sekmesinden Ana Merkezini (HQ) kur, ilk 2. el veya sıfır çekicini ve dorseni alarak filonu büyüt.</p>
-               <p><strong>Oyun Modları:</strong> <em>Kolay Mod</em> (250K ₺, kaza/arıza/geçit kapanması ve mola yok), <em>Normal Mod</em> (150K ₺, kaza/arıza ve 4.5s/9s günlük mola var), <em>Zor / Gerçekçi Mod</em> (56s haftalık / 90s iki haftalık AETR ve 24s hafta tatili) veya <em>Test Modu</em> (100M ₺) seçebilirsin.</p>`,
-      },
-      {
-        title: '2. İşler, Kontrat & İhale',
-        body: `<p><strong>Spot İşler:</strong> Her ilanda ürün, tonaj, mesafe, süre, çekici/tam filo yakıt maliyeti ve ₺/km oranı yer alır. Dorse filtresiyle istediğin yüke hemen ulaşabilirsin.</p>
-               <p><strong>Kontratlar & İhaleler:</strong> Düzenli firma kontratları ve büyük devlet/sanayi ihaleleri çok seferli olup yüksek tamamlama primi ve itibar kazandırır; süresi dolarsa ceza ve itibar kaybı olur.</p>`,
-      },
-      {
-        title: '3. Filo, Bakım & Tamirhane',
-        body: `<p><strong>Kondisyon & Satış:</strong> Her çekici ve dorse <code>#1, #2...</code> şeklinde numaralanır ve %0–100 kondisyona sahiptir. Boştaki araçları kondisyonlarına göre 2. el piyasasında satabilirsin.</p>
-               <p><strong>Tamirhane & Makine Ustası:</strong> Sv.3 şubeye <strong>12.000.000 ₺</strong>'ye özel tamirhane kurabilirsin. Dış serviste 100 birim olan bakım kendi tamirhanemizde <strong>20 birim (%80 ucuz)</strong> taban maliyet + Makine Ustası yetenek indirimiyle yapılır.</p>`,
-      },
-      {
-        title: '4. Şubeler & Müdür Otomasyonu',
-        body: `<p><strong>Garaj Seviyeleri:</strong> Sv.2 şubelerde <strong>%10 Bakım & Yakıt İndirimi</strong> ve Şube Müdürü açılır; Sv.3 (Lojistik Üssü) şubelerde <strong>%20 İndirim</strong> ve <strong>+%12 Hub Gelir Bonusu</strong> aktif olur.</p>
-               <p><strong>Müdür Yapay Zekâsı:</strong> Müdür aday ilanından farklı bonuslu müdürler işe alabilir, Çalışma Modu, Rota Önceliği (Otoyol / Dengeli / Ekonomik) ve Bakım Tercihini belirleyebilirsin.</p>`,
-      },
-      {
-        title: '5. Finans, Kredi & Mevzuat',
-        body: `<p><strong>Sürüş Mevzuatı (AETR / Madde 98):</strong> 4,5 saat kesintisiz sürüşte <strong>45 dk</strong> mola, günlük maks <strong>9 saat</strong> sürüşte <strong>9 saat</strong> dinlenme gerekir (Normal modda sadece günlük mola işler).</p>
-               <p><strong>Haftalık &amp; Krediler:</strong> Zor modda takvim haftası (Pzt–Paz) maks <strong>56 saat</strong>, iki haftalık toplam maks <strong>90 saat</strong> ve 6 sürüş günü sonrası <strong>24 saat</strong> hafta tatili uygulanır. İşten çıkarmalarda <strong>1 yıllık maaş</strong> tazminat ödenir.</p>`,
-      },
-    ];
-    const navHtml = `<div class="filter-row" style="margin-bottom:6px;">${tabs
-      .map(
-        (tb, idx) =>
-          `<button class="filter-btn ${idx === activeTab ? 'active' : ''}" data-guide-tab="${idx}">${tb.title}</button>`
-      )
-      .join('')}</div>`;
+    const navHtml = `<div class="filter-row" style="margin-bottom:6px;">${HOW_TO_PLAY_TABS.map(
+      (tb, idx) =>
+        `<button class="filter-btn ${idx === activeTab ? 'active' : ''}" data-guide-tab="${idx}">${tb.title}</button>`
+    ).join('')}</div>`;
     openCustomModal(
       '📖 Anadolu Lojistik — Nasıl Oynanır?',
       `${navHtml}
-       <div class="muted" style="font-size:12.5px;line-height:1.55;min-height:140px;">${tabs[activeTab].body}</div>
+       <div class="muted" style="font-size:12.5px;line-height:1.55;min-height:140px;">${HOW_TO_PLAY_TABS[activeTab].body}</div>
        <button class="btn primary" data-modal-close="1">Anladım, Kapat</button>`,
       (mBtn) => {
         if (mBtn.dataset.guideTab !== undefined) {
@@ -3141,11 +3238,13 @@ export function mountModernApp(root: HTMLElement): void {
           if (res.ok) {
             sound.playDispatch();
             showToast('Serbest sefer başladı!');
+            profileSubTab = 'info';
+            openSection('ben');
           } else {
             showToast(formatErr(res.error));
+            renderSheet();
           }
           renderHud();
-          renderSheet();
         },
       });
       return;
@@ -3171,11 +3270,19 @@ export function mountModernApp(root: HTMLElement): void {
           if (res.ok) {
             sound.playDispatch();
             showToast('Şirket tırı sefere çıktı!');
+            if (!truck.driverId || truck.driverId === 'player') {
+              profileSubTab = 'info';
+              openSection('ben');
+            } else {
+              fleetSubTab = 'drivers';
+              expandedDriverId = truck.driverId;
+              openSection('fleet');
+            }
           } else {
             showToast(formatErr(res.error));
+            renderSheet();
           }
           renderHud();
-          renderSheet();
         },
       });
       return;
@@ -3198,10 +3305,22 @@ export function mountModernApp(root: HTMLElement): void {
         fuelCostPerKm: model ? (model.fuelPer100Km / 100) * state.fuelPricePerLiter : 18,
         onConfirm: (pref) => {
           const res = dispatchTractorOnlyJob(state, truckId, job.id, pref);
-          if (res.ok) sound.playDispatch();
-          showToast(res.ok ? 'Çekici sefere çıktı!' : formatErr(res.error));
+          if (res.ok) {
+            sound.playDispatch();
+            showToast('Çekici sefere çıktı!');
+            if (!truck.driverId || truck.driverId === 'player') {
+              profileSubTab = 'info';
+              openSection('ben');
+            } else {
+              fleetSubTab = 'drivers';
+              expandedDriverId = truck.driverId;
+              openSection('fleet');
+            }
+          } else {
+            showToast(formatErr(res.error));
+            renderSheet();
+          }
           renderHud();
-          renderSheet();
         },
       });
       return;
@@ -3232,10 +3351,22 @@ export function mountModernApp(root: HTMLElement): void {
         fuelCostPerKm: model ? (model.fuelPer100Km / 100) * state.fuelPricePerLiter : 18,
         onConfirm: (pref) => {
           const res = dispatchContractTrip(state, truckId, cnt.id, pref);
-          if (res.ok) sound.playDispatch();
-          showToast(res.ok ? 'Kontrat seferi başladı!' : formatErr(res.error));
+          if (res.ok) {
+            sound.playDispatch();
+            showToast('Kontrat seferi başladı!');
+            if (!truck.driverId || truck.driverId === 'player') {
+              profileSubTab = 'info';
+              openSection('ben');
+            } else {
+              fleetSubTab = 'drivers';
+              expandedDriverId = truck.driverId;
+              openSection('fleet');
+            }
+          } else {
+            showToast(formatErr(res.error));
+            renderSheet();
+          }
           renderHud();
-          renderSheet();
         },
       });
       return;
@@ -3265,10 +3396,22 @@ export function mountModernApp(root: HTMLElement): void {
         fuelCostPerKm: model ? (model.fuelPer100Km / 100) * state.fuelPricePerLiter : 18,
         onConfirm: (pref) => {
           const res = dispatchTenderTrip(state, truckId, tnd.id, pref);
-          if (res.ok) sound.playDispatch();
-          showToast(res.ok ? 'İhale seferi başladı!' : formatErr(res.error));
+          if (res.ok) {
+            sound.playDispatch();
+            showToast('İhale seferi başladı!');
+            if (!truck.driverId || truck.driverId === 'player') {
+              profileSubTab = 'info';
+              openSection('ben');
+            } else {
+              fleetSubTab = 'drivers';
+              expandedDriverId = truck.driverId;
+              openSection('fleet');
+            }
+          } else {
+            showToast(formatErr(res.error));
+            renderSheet();
+          }
           renderHud();
-          renderSheet();
         },
       });
       return;
@@ -3288,8 +3431,39 @@ export function mountModernApp(root: HTMLElement): void {
       renderSheet();
       return;
     }
+    if (el.dataset.guideInlineTab !== undefined) {
+      guideTabIndex = Number(el.dataset.guideInlineTab);
+      renderSheet();
+      return;
+    }
+    if (el.dataset.focusActiveTrip) {
+      const tid = el.dataset.focusActiveTrip;
+      if (state.activeTrips[tid]) {
+        followTripId = tid;
+        mapRenderer.setFollowTrip(tid);
+        mapRenderer.focusOnTrip(state, tid);
+        contextTarget = { type: 'trip', tripId: tid };
+        openSection('map');
+        renderContextCard();
+      }
+      return;
+    }
+    if (el.dataset.openCityJobs) {
+      selectedCityId = el.dataset.openCityJobs;
+      mapRenderer.setSelectedCity(selectedCityId);
+      jobsSubTab = 'spot';
+      openSection('jobs');
+      return;
+    }
     if (el.dataset.toggleDriverCard) {
       expandedDriverId = expandedDriverId === el.dataset.toggleDriverCard ? null : el.dataset.toggleDriverCard;
+      renderSheet();
+      return;
+    }
+    if (el.dataset.toggleHistory) {
+      const hId = el.dataset.toggleHistory;
+      if (expandedHistoryDriverIds.has(hId)) expandedHistoryDriverIds.delete(hId);
+      else expandedHistoryDriverIds.add(hId);
       renderSheet();
       return;
     }
@@ -3682,8 +3856,14 @@ export function mountModernApp(root: HTMLElement): void {
       const prevJobs = state.stats.completedJobs;
       const prevAchCount = state.unlockedAchievements.length;
       const prevCritCount = state.lastCriticalAlertIds.length;
+      const prevTopNotifId = state.notifications[0]?.id;
 
       stepSimulation(state, (dtSec / 12) * state.speed);
+
+      const newestNotif = state.notifications[0];
+      if (newestNotif && newestNotif.id !== prevTopNotifId) {
+        showToast(`${newestNotif.title}: ${newestNotif.message}`);
+      }
 
       if (state.unlockedAchievements.length > prevAchCount) {
         const newestId = state.unlockedAchievements[state.unlockedAchievements.length - 1];
@@ -3723,9 +3903,10 @@ export function mountModernApp(root: HTMLElement): void {
         renderContextCard();
       } else if (!isPointerDownInSheet && activeNav !== 'map') {
         if (
+          (activeNav === 'ben' && profileSubTab === 'info') ||
           activeNav === 'jobs' ||
           (activeNav === 'fleet' && (fleetSubTab === 'trips' || fleetSubTab === 'drivers')) ||
-          (activeNav === 'menu' && (menuSubTab === 'profile' || menuSubTab === 'alerts'))
+          (activeNav === 'menu' && ((menuSubTab === 'profile' && profileSubTab === 'info') || menuSubTab === 'alerts'))
         ) {
           renderSheet();
         }
@@ -3780,23 +3961,24 @@ export function mountModernApp(root: HTMLElement): void {
               ? `<button class="btn primary" style="width:100%;" data-welcome-load="${latestSave.slotId}">▶ Devam Et (${latestSave.name} • ${Math.round(latestSave.money).toLocaleString('tr-TR')} ₺)</button>`
               : ''
           }
+          <button class="btn ${latestSave ? '' : 'primary'}" style="width:100%;" data-welcome-start="1">🆕 Yeni Oyun Başlat</button>
 
           <div style="display:flex;flex-direction:column;gap:6px;">
-            <strong class="muted" style="font-size:11.5px;">Yeni Oyun Modu Seç</strong>
+            <strong class="muted" style="font-size:11.5px;">Oyun Modu Seç</strong>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-              <button class="welcome-mode-btn" data-welcome-new="easy">
+              <button class="welcome-mode-btn ${selectedWelcomeMode === 'easy' ? 'featured' : ''}" data-welcome-select="easy">
                 <strong style="font-size:12.5px;">🌱 Kolay Mod</strong>
                 <span class="muted" style="font-size:10.5px;">250K ₺ • Kaza/arıza ve mola yok</span>
               </button>
-              <button class="welcome-mode-btn" data-welcome-new="career">
+              <button class="welcome-mode-btn ${selectedWelcomeMode === 'career' ? 'featured' : ''}" data-welcome-select="career">
                 <strong style="font-size:12.5px;">🚛 Normal Mod</strong>
-                <span class="muted" style="font-size:10.5px;">150K ₺ • Kaza/arıza + 4.5s/9s mola</span>
+                <span class="muted" style="font-size:10.5px;">150K ₺ • Kaza/arıza + 4.5/9 saat mola</span>
               </button>
-              <button class="welcome-mode-btn featured" data-welcome-new="realistic">
+              <button class="welcome-mode-btn ${selectedWelcomeMode === 'realistic' ? 'featured' : ''}" data-welcome-select="realistic">
                 <strong style="font-size:12.5px;color:var(--accent);">🧭 Zor (Gerçekçi)</strong>
-                <span class="muted" style="font-size:10.5px;">150K ₺ • 56s/90s AETR &amp; hafta tatili</span>
+                <span class="muted" style="font-size:10.5px;">150K ₺ • 56/90 saat AETR &amp; tatil</span>
               </button>
-              <button class="welcome-mode-btn" data-welcome-new="test">
+              <button class="welcome-mode-btn ${selectedWelcomeMode === 'test' ? 'featured' : ''}" data-welcome-select="test">
                 <strong style="font-size:12.5px;">🧪 Test Modu</strong>
                 <span class="muted" style="font-size:10.5px;">100M ₺ • Serbest deneme</span>
               </button>
@@ -3849,8 +4031,15 @@ export function mountModernApp(root: HTMLElement): void {
         openSection('menu');
         return;
       }
-      if (btn.dataset.welcomeNew) {
-        const mode = btn.dataset.welcomeNew as GameMode;
+      if (btn.dataset.welcomeSelect) {
+        selectedWelcomeMode = btn.dataset.welcomeSelect as GameMode;
+        overlay.querySelectorAll<HTMLButtonElement>('[data-welcome-select]').forEach((b) => {
+          b.classList.toggle('featured', b.dataset.welcomeSelect === selectedWelcomeMode);
+        });
+        return;
+      }
+      if (btn.dataset.welcomeStart) {
+        const mode = selectedWelcomeMode;
         const lifeOn = (document.getElementById('welcome-life-toggle') as HTMLInputElement | null)?.checked;
         const lifeName = (document.getElementById('welcome-life-name') as HTMLInputElement | null)?.value ?? 'Ahmet Yılmaz';
         const lifeGender = ((document.getElementById('welcome-life-gender') as HTMLSelectElement | null)?.value ?? 'male') as LifeGender;

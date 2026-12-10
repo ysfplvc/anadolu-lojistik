@@ -603,17 +603,25 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     stepSimulation(state, 24);
     expect(getDriverStatusInfo(state, p).code).toBe('available');
 
-    // Hayat Modu: profil, ilişki, 1 yıl sonra evlilik ve ev alınca kiranın sıfırlanması
+    // 6/6 ve 7/6 sürüş gününde iş kabul edilmez
+    p.consecutiveDriveDays = 6;
+    expect(canDriverTakeTripHours(state, p, 2).error).toBe('driver_needs_weekly_rest');
+    p.consecutiveDriveDays = 7;
+    expect(canDriverTakeTripHours(state, p, 2).error).toBe('driver_needs_weekly_rest');
+    p.consecutiveDriveDays = 0;
+
+    // Hayat Modu: profil, %90+ ilişkide evlilik ve 2. evden kira getirisi
     enableLifeMode(state, 'Mehmet Kaya', 'male', 30);
     expect(state.life?.housing).toBe('rent');
     expect(state.life?.monthlyRent).toBeGreaterThan(0);
     expect(meetPartner(state).ok).toBe(true);
-    state.life!.relationshipLevel = 85;
-    state.life!.highRelationshipMonths = 12;
+    state.life!.relationshipLevel = 92;
     expect(marryPartner(state).ok).toBe(true);
     expect(state.life?.relationshipStatus).toBe('married');
     expect(buyLifeAsset(state, 'asset_house').ok).toBe(true);
     expect(state.life?.housing).toBe('owned');
     expect(state.life?.monthlyRent).toBe(0);
+    expect(buyLifeAsset(state, 'asset_house').ok).toBe(true);
+    expect(state.life?.assets[1].monthlyIncome).toBe(18000);
   });
 });

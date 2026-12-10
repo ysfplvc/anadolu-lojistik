@@ -35,6 +35,7 @@ export interface LifeState {
   partnerName: string | null;
   relationshipLevel: number; // 0 - 100
   highRelationshipMonths: number; // >= 12 olunca evlilik seçeneği açılır
+  marriagePromptReady?: boolean;
   familyScore: number; // 0 - 100
   friendsScore: number; // 0 - 100
   childrenCount: number;
@@ -374,12 +375,14 @@ export interface EconomyStats {
   revenueContract?: number;
   revenueTender?: number;
   revenueFreelance?: number;
+  revenueLifeAssets?: number;
   expenseDriverSalary?: number;
   expenseManagerSalary?: number;
   expenseGarageRent?: number;
   expenseMaintenance?: number;
   expenseTrainingAndFees?: number;
   expenseIncidents?: number;
+  expenseLivingCost?: number;
   insuranceSavedTotal?: number;
   incidentBreakdownCount?: number;
   incidentAccidentCount?: number;

@@ -864,10 +864,12 @@ body {
 }
 
 .subtabs-scroll .btn {
-  flex: 0 0 auto;
-  min-height: 38px;
-  padding: 6px 12px;
-  font-size: 12.5px;
+  flex: 1 1 auto;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12px;
+  text-align: center;
+  justify-content: center;
 }
 
 .filter-row {
@@ -1043,9 +1045,8 @@ body {
   }
 
   .hud-bar {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .sheet-backdrop {

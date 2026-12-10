@@ -350,7 +350,6 @@ function enforceDriverWeeklyRest(state: GameState, drv: GameState['drivers'][str
   syncDriverWeeklyReset(state, drv);
   if (state.gameMode !== 'realistic' || drv.activeTripId || (drv.leaveHoursRemaining ?? 0) > 0) return;
   const curWeek = getCalendarWeekKey(state.calendar);
-  if (drv.weeklyRestTakenWeekKey === curWeek) return;
 
   const weeklyUsed = drv.weeklyDriveHours ?? 0;
   const biweeklyUsed = (drv.prevWeekDriveHours ?? 0) + weeklyUsed;
@@ -747,30 +746,42 @@ function processMonthlyCostsAndSnapshot(state: GameState, closedYear: number, cl
     const livingTotal = rent + life.monthlyFood + life.monthlyClothing + life.monthlyBills;
     state.money -= livingTotal;
     state.currentMonthExpenses += livingTotal;
-    state.stats.expenseTrainingAndFees = (state.stats.expenseTrainingAndFees ?? 0) + livingTotal;
+    state.stats.totalUpkeepCost += livingTotal;
+    state.stats.expenseLivingCost = (state.stats.expenseLivingCost ?? 0) + livingTotal;
 
     let passiveIncome = 0;
+    const marketBull = nextRandom(state) < 0.58;
     for (const ast of life.assets) {
       if (ast.monthlyIncome) passiveIncome += ast.monthlyIncome;
       if (ast.kind === 'stock') {
-        const delta = 0.96 + nextRandom(state) * 0.095; // -%4 ile +%5.5 aylık hisse hareketi
+        const delta = marketBull ? 1.01 + nextRandom(state) * 0.11 : 0.90 + nextRandom(state) * 0.07;
         ast.currentValue = Math.max(50000, Math.round(ast.currentValue * delta));
-      } else if (ast.kind === 'house' || ast.kind === 'land') {
-        ast.currentValue = Math.round(ast.currentValue * 1.008);
+      } else if (ast.kind === 'land') {
+        const delta = marketBull ? 1.005 + nextRandom(state) * 0.08 : 0.94 + nextRandom(state) * 0.05;
+        ast.currentValue = Math.max(300000, Math.round(ast.currentValue * delta));
+      } else if (ast.kind === 'house') {
+        ast.currentValue = Math.round(ast.currentValue * 1.006);
       } else {
-        ast.currentValue = Math.max(150000, Math.round(ast.currentValue * 0.992));
+        // Binek otomobil eskir ve değer kaybeder
+        ast.currentValue = Math.max(150000, Math.round(ast.currentValue * 0.988));
       }
     }
     if (passiveIncome > 0) {
       state.money += passiveIncome;
       state.currentMonthRevenue += passiveIncome;
+      state.stats.totalRevenue += passiveIncome;
+      state.stats.revenueLifeAssets = (state.stats.revenueLifeAssets ?? 0) + passiveIncome;
     }
 
     if (life.relationshipStatus === 'dating') {
-      if (life.relationshipLevel >= 75) {
-        life.highRelationshipMonths += 1;
-      } else {
-        life.highRelationshipMonths = Math.max(0, life.highRelationshipMonths - 1);
+      if (life.relationshipLevel >= 90 && !life.marriagePromptReady) {
+        life.marriagePromptReady = true;
+        pushNotification(
+          state,
+          'info',
+          'Evlilik Bildirimi!',
+          `${life.partnerName} ile ilişkin %90 üzerine çıktı! Hayat sekmesinden evlenebilirsin.`
+        );
       }
     }
     if (closedMonth === 1) {
@@ -920,7 +931,7 @@ function advanceTrips(state: GameState, deltaHours: number): void {
             const curDayKey = state.calendar.year * 10000 + state.calendar.month * 100 + state.calendar.day;
             if (driver.lastDriveDayKey !== curDayKey) {
               driver.lastDriveDayKey = curDayKey;
-              driver.consecutiveDriveDays = (driver.consecutiveDriveDays ?? 0) + 1;
+              driver.consecutiveDriveDays = Math.min(7, (driver.consecutiveDriveDays ?? 0) + 1);
             }
           }
         }
@@ -1156,9 +1167,9 @@ export function stepSimulation(state: GameState, deltaHours: number): void {
           `${drv.name} haftalık tatilini tamamladı ve yeni teslimatlar için müsait.`
         );
       }
-    } else if (!drv.activeTripId && drv.restHoursRemaining <= 0) {
+    } else if (!drv.activeTripId && state.gameMode !== 'easy') {
       drv.idleHoursInCity = (drv.idleHoursInCity ?? 0) + deltaHours;
-      if (state.gameMode === 'realistic' && drv.idleHoursInCity >= 24) {
+      if (drv.idleHoursInCity >= 24) {
         const hadLimitOrDays =
           (drv.consecutiveDriveDays ?? 0) > 0 ||
           (drv.weeklyDriveHours ?? 0) > 0 ||
@@ -1173,8 +1184,8 @@ export function stepSimulation(state: GameState, deltaHours: number): void {
           pushNotification(
             state,
             'info',
-            '24s Bekleme = Haftalık İzin',
-            `${drv.name} şehirde 24 saat beklediği için haftalık iznini tamamlamış sayıldı ve yeniden müsait.`
+            '24 Saat Dinlenme = İzin',
+            `${drv.name} şehirde 24 saat dinlendiği için sürüş günü ve haftalık izni sıfırlandı.`
           );
         }
       }
