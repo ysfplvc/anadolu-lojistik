@@ -1,4 +1,4 @@
-export type SpeedMultiplier = 0 | 1 | 2 | 4 | 8 | 16 | 32;
+export type SpeedMultiplier = 0 | 1 | 2 | 4 | 8 | 16 | 32 | 64;
 export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
 export type TrailerType = 'curtainsider' | 'reefer' | 'tipper' | 'tanker' | 'lowbed';
 export type CareerStage = 'freelancer' | 'owner_operator' | 'regional' | 'national';
@@ -14,6 +14,37 @@ export type GameMode = 'easy' | 'career' | 'realistic' | 'test';
 export type AutoSaveFrequency = 'daily' | 'weekly' | 'monthly';
 export type MaintenancePreference = 'auto_drop_city' | 'own_workshop';
 export type InsuranceTier = 'basic' | 'standard' | 'premium';
+export type LifeGender = 'male' | 'female' | 'other';
+export type LifeAssetKind = 'house' | 'car' | 'land' | 'stock';
+
+export interface LifeAsset {
+  id: string;
+  kind: LifeAssetKind;
+  name: string;
+  purchasePrice: number;
+  currentValue: number;
+  monthlyIncome?: number;
+}
+
+export interface LifeState {
+  fullName: string;
+  gender: LifeGender;
+  age: number;
+  happiness: number; // 0 - 100
+  relationshipStatus: 'single' | 'dating' | 'married';
+  partnerName: string | null;
+  relationshipLevel: number; // 0 - 100
+  highRelationshipMonths: number; // >= 12 olunca evlilik seçeneği açılır
+  familyScore: number; // 0 - 100
+  friendsScore: number; // 0 - 100
+  childrenCount: number;
+  housing: 'rent' | 'owned';
+  monthlyRent: number;
+  monthlyFood: number;
+  monthlyClothing: number;
+  monthlyBills: number;
+  assets: LifeAsset[];
+}
 
 export interface CalendarState {
   year: number;
@@ -35,6 +66,7 @@ export interface SpotJob {
   tractorOnlyReward: number;
   freelancerReward: number;
   expiresAtHour: number;
+  maxDeliveryHours?: number;
   isBorderCargo?: boolean;
 }
 
@@ -103,6 +135,7 @@ export interface ActiveTrip {
   tollCostPerKm: number;
   driverBonus: number;
   loadingHoursRemaining: number;
+  deadlineTotalHours?: number;
   cargoName: string;
   routePreference?: RoutePreference;
 }
@@ -201,6 +234,9 @@ export interface Driver {
   consecutiveDriveDays?: number; // 0 - 6 gün (6 gün sonrası 24s hafta tatili)
   lastDriveDayKey?: number;    // Son sürüş yapılan takvim günü (year*10000+month*100+day)
   leaveHoursRemaining?: number; // >0 ise 24 saatlik hafta tatilinde
+  weeklyRestTakenWeekKey?: number; // Bu takvim haftasında tatil kullanıldı mı
+  overtimeRestHours?: number;      // 6.->7. gün fazla mesai telafi saati
+  idleHoursInCity?: number;        // Şehirde boşta bekleme süresi (24s -> otomatik izin)
   certifications: DriverCert[];
 }
 
@@ -359,7 +395,10 @@ export interface GameState {
   calendar: CalendarState;
   careerStage: CareerStage;
   companyName: string | null;
+  companyLogo?: string;
   hqCityId: string | null;
+  lifeModeEnabled?: boolean;
+  life?: LifeState;
   money: number;
   reputation: number;
   creditScore: number;

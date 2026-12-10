@@ -23,6 +23,9 @@ import type {
   GameState,
   GarageLevel,
   InsuranceTier,
+  LifeAsset,
+  LifeAssetKind,
+  LifeGender,
   LoanPackageId,
   MaintenancePreference,
   ManagerMode,
@@ -71,6 +74,125 @@ export function syncDriverWeeklyReset(state: GameState, driver: Driver): void {
   }
 }
 
+export function estimateMaxDeliveryHours(
+  distanceKm: number,
+  trailerType: TrailerType,
+  isBorder = false
+): number {
+  const driveHours = distanceKm / 62;
+  const loadHours = TRAILER_LOADING_HOURS[trailerType] + (isBorder ? ECONOMY.borderCustomsExtraHours : 0);
+  const restBreaks =
+    Math.floor(driveHours / ECONOMY.tachographMaxDriveHours) * ECONOMY.tachographRestHours +
+    Math.floor(driveHours / ECONOMY.tachographContinuousMaxHours) * ECONOMY.tachographShortBreakHours;
+  return Math.ceil((driveHours + loadHours + restBreaks) * 1.3 + 8);
+}
+
+export interface DriverStatusInfo {
+  code: 'on_trip' | 'loading' | 'resting' | 'on_leave' | 'needs_weekly_rest' | 'available';
+  label: string;
+  canTakeJob: boolean;
+}
+
+/**
+ * Sürücü kartı, harita ve iş kabul kontrolü için tek durum kaynağı.
+ */
+export function getDriverStatusInfo(state: GameState, driver: Driver): DriverStatusInfo {
+  syncDriverWeeklyReset(state, driver);
+  const curWeek = getCalendarWeekKey(state.calendar);
+  if ((driver.leaveHoursRemaining ?? 0) > 0) {
+    return {
+      code: 'on_leave',
+      label: `🏖️ Hafta Tatilinde (${Math.ceil(driver.leaveHoursRemaining ?? 0)}s)`,
+      canTakeJob: false,
+    };
+  }
+  if (state.gameMode !== 'easy' && driver.restHoursRemaining > 0) {
+    const restLabel =
+      driver.restType === 'short_break'
+        ? `☕ Kısa Mola (${Math.round(driver.restHoursRemaining * 60)} dk)`
+        : `😴 Dinleniyor (${driver.restHoursRemaining.toFixed(1)}s)`;
+    return { code: 'resting', label: restLabel, canTakeJob: false };
+  }
+  if (driver.activeTripId) {
+    const trip = state.activeTrips[driver.activeTripId];
+    if (trip && trip.loadingHoursRemaining > 0) {
+      return {
+        code: 'loading',
+        label: `📦 Yükleniyor (${Math.ceil(trip.loadingHoursRemaining)}s)`,
+        canTakeJob: false,
+      };
+    }
+    return { code: 'on_trip', label: '🟢 Çalışıyor', canTakeJob: false };
+  }
+  if (
+    state.gameMode === 'realistic' &&
+    driver.weeklyRestTakenWeekKey !== curWeek &&
+    (driver.consecutiveDriveDays ?? 0) >= ECONOMY.maxConsecutiveDriveDays
+  ) {
+    return {
+      code: 'needs_weekly_rest',
+      label: '🏖️ Haftalık 24s Tatil Gerekli',
+      canTakeJob: false,
+    };
+  }
+  return { code: 'available', label: '✅ Müsait', canTakeJob: true };
+}
+
+export function takeManualWeeklyLeave(state: GameState, driverId: string): ActionResult {
+  const driver = state.drivers[driverId];
+  if (!driver) return { ok: false, error: 'driver_not_found' };
+  if (driver.activeTripId) return { ok: false, error: 'driver_on_trip' };
+  if ((driver.leaveHoursRemaining ?? 0) > 0) return { ok: false, error: 'already_on_leave' };
+  const curWeek = getCalendarWeekKey(state.calendar);
+  driver.leaveHoursRemaining = ECONOMY.weeklyRestHours;
+  driver.weeklyRestTakenWeekKey = curWeek;
+  driver.consecutiveDriveDays = 0;
+  driver.overtimeRestHours = 0;
+  driver.idleHoursInCity = 0;
+  return { ok: true };
+}
+
+export function getJobAcceptWarnings(
+  state: GameState,
+  driverId: string,
+  _distanceKm: number,
+  estimatedDriveHours: number,
+  maxDeliveryHours?: number
+): string[] {
+  const driver = state.drivers[driverId];
+  if (!driver || state.gameMode === 'easy') return [];
+  syncDriverWeeklyReset(state, driver);
+  const warnings: string[] = [];
+  const dailyRem = Math.max(0, ECONOMY.tachographMaxDriveHours - driver.driveHoursSinceRest);
+  if (estimatedDriveHours > dailyRem) {
+    warnings.push(`⏱️ Yolda takograf molası gerekecek (günlük kalan: ${dailyRem.toFixed(1)}s).`);
+  }
+  if (state.gameMode === 'realistic') {
+    const weeklyRem = Math.max(0, ECONOMY.tachographWeeklyMaxHours - (driver.weeklyDriveHours ?? 0));
+    const biweeklyRem = Math.max(
+      0,
+      ECONOMY.tachographBiweeklyMaxHours - ((driver.prevWeekDriveHours ?? 0) + (driver.weeklyDriveHours ?? 0))
+    );
+    if (estimatedDriveHours > Math.min(weeklyRem, biweeklyRem) * 0.85) {
+      warnings.push(`📋 Haftalık/2 haftalık sınırına yakın (kalan: ${Math.min(weeklyRem, biweeklyRem).toFixed(1)}s).`);
+    }
+    if ((driver.consecutiveDriveDays ?? 0) >= ECONOMY.maxConsecutiveDriveDays - 1) {
+      warnings.push('🏖️ 6. sürüş günü — iş 7. güne sarkarsa fazla mesai + telafi tatili uygulanır.');
+    }
+  }
+  if (maxDeliveryHours) {
+    const estTotal =
+      estimatedDriveHours +
+      4 +
+      Math.floor(estimatedDriveHours / 9) * 9 +
+      Math.floor(estimatedDriveHours / 4.5) * 0.75;
+    if (estTotal > maxDeliveryHours * 0.9) {
+      warnings.push(`⚠️ Teslim süresi sıkı (~${Math.ceil(estTotal)}s / maks ${maxDeliveryHours}s); gecikmede saatlik %1 ceza uygulanır.`);
+    }
+  }
+  return warnings;
+}
+
 /**
  * Şoförün belirtilen tahmini sürüş süresine sahip işi alıp alamayacağını (hafta tatili + 56s haftalık + 90s iki haftalık sınır) kontrol eder.
  */
@@ -80,16 +202,23 @@ export function canDriverTakeTripHours(
   estimatedDriveHours: number
 ): ActionResult {
   syncDriverWeeklyReset(state, driver);
-  if (state.gameMode !== 'easy' && driver.restHoursRemaining > 0) {
-    return { ok: false, error: 'driver_resting' };
-  }
-  if (state.gameMode !== 'realistic') {
+  const curWeek = getCalendarWeekKey(state.calendar);
+  if (state.gameMode === 'easy') {
     return { ok: true };
+  }
+  if (driver.restHoursRemaining > 0) {
+    return { ok: false, error: 'driver_resting' };
   }
   if ((driver.leaveHoursRemaining ?? 0) > 0) {
     return { ok: false, error: 'driver_on_leave' };
   }
-  if ((driver.consecutiveDriveDays ?? 0) >= ECONOMY.maxConsecutiveDriveDays) {
+  if (state.gameMode !== 'realistic') {
+    return { ok: true };
+  }
+  if (
+    driver.weeklyRestTakenWeekKey !== curWeek &&
+    (driver.consecutiveDriveDays ?? 0) >= ECONOMY.maxConsecutiveDriveDays
+  ) {
     return { ok: false, error: 'driver_needs_weekly_rest' };
   }
   const usedWeekly = driver.weeklyDriveHours ?? 0;
@@ -217,6 +346,9 @@ export function startFreelanceJob(
     tollCostPerKm: 0,
     driverBonus: 0,
     loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType] + (job.isBorderCargo ? ECONOMY.borderCustomsExtraHours : 0),
+    deadlineTotalHours:
+      state.calendar.totalHours +
+      (job.maxDeliveryHours ?? estimateMaxDeliveryHours(route.totalDistanceKm, job.trailerType, job.isBorderCargo)),
     cargoName: job.cargoName,
   };
 
@@ -226,11 +358,17 @@ export function startFreelanceJob(
   return { ok: true, createdId: tripId };
 }
 
-export function foundCompany(state: GameState, companyName: string, hqCityId: string): ActionResult {
+export function foundCompany(
+  state: GameState,
+  companyName: string,
+  hqCityId: string,
+  companyLogo = '🚛'
+): ActionResult {
   if (state.companyName) return { ok: false, error: 'company_already_exists' };
   if (!CITY_MAP[hqCityId]) return { ok: false, error: 'invalid_city' };
 
   state.companyName = companyName.trim() || 'Anadolu Lojistik A.Ş.';
+  state.companyLogo = companyLogo || '🚛';
   state.hqCityId = hqCityId;
   state.branches[hqCityId] = {
     cityId: hqCityId,
@@ -579,6 +717,9 @@ export function dispatchCargoJob(
     tollCostPerKm: (route.highwayDistanceKm * ECONOMY.highwayTollPerKm) / Math.max(1, route.totalDistanceKm),
     driverBonus: driver.isPlayer ? 0 : calculateDriverTripBonus(route.totalDistanceKm),
     loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType] + (job.isBorderCargo ? ECONOMY.borderCustomsExtraHours : 0),
+    deadlineTotalHours:
+      state.calendar.totalHours +
+      (job.maxDeliveryHours ?? estimateMaxDeliveryHours(route.totalDistanceKm, job.trailerType, job.isBorderCargo)),
     cargoName: job.cargoName,
   };
 
@@ -663,6 +804,9 @@ export function dispatchTractorOnlyJob(
     tollCostPerKm: (route.highwayDistanceKm * ECONOMY.highwayTollPerKm) / Math.max(1, route.totalDistanceKm),
     driverBonus: driver.isPlayer ? 0 : calculateDriverTripBonus(route.totalDistanceKm),
     loadingHoursRemaining: TRAILER_LOADING_HOURS[job.trailerType] + (job.isBorderCargo ? ECONOMY.borderCustomsExtraHours : 0),
+    deadlineTotalHours:
+      state.calendar.totalHours +
+      (job.maxDeliveryHours ?? estimateMaxDeliveryHours(route.totalDistanceKm, job.trailerType, job.isBorderCargo)),
     cargoName: job.cargoName,
   };
 
@@ -796,6 +940,8 @@ export function dispatchContractTrip(
     tollCostPerKm: (route.highwayDistanceKm * ECONOMY.highwayTollPerKm) / Math.max(1, route.totalDistanceKm),
     driverBonus: driver.isPlayer ? 0 : calculateDriverTripBonus(route.totalDistanceKm),
     loadingHoursRemaining: TRAILER_LOADING_HOURS[contract.trailerType],
+    deadlineTotalHours:
+      state.calendar.totalHours + estimateMaxDeliveryHours(route.totalDistanceKm, contract.trailerType),
     cargoName: `[Kontrat] ${contract.cargoName}`,
   };
 
@@ -1495,6 +1641,8 @@ export function dispatchTenderTrip(
     tollCostPerKm: (route.highwayDistanceKm * ECONOMY.highwayTollPerKm) / Math.max(1, route.totalDistanceKm),
     driverBonus: driver.isPlayer ? 0 : calculateDriverTripBonus(route.totalDistanceKm),
     loadingHoursRemaining: TRAILER_LOADING_HOURS[tender.trailerType],
+    deadlineTotalHours:
+      state.calendar.totalHours + estimateMaxDeliveryHours(route.totalDistanceKm, tender.trailerType),
     cargoName: `[İhale] ${tender.cargoName}`,
   };
 
@@ -1507,5 +1655,138 @@ export function dispatchTenderTrip(
 
 export function setInsuranceTier(state: GameState, tier: InsuranceTier): ActionResult {
   state.insuranceTier = tier;
+  return { ok: true };
+}
+
+export const LIFE_ASSET_CATALOG: ReadonlyArray<{
+  id: string;
+  kind: LifeAssetKind;
+  name: string;
+  price: number;
+  monthlyIncome: number;
+  happinessBoost: number;
+}> = [
+  { id: 'asset_car', kind: 'car', name: 'Binek Otomobil', price: 850000, monthlyIncome: 0, happinessBoost: 8 },
+  { id: 'asset_stock', kind: 'stock', name: 'BIST Lojistik Hisse Paketi', price: 250000, monthlyIncome: 6500, happinessBoost: 2 },
+  { id: 'asset_land', kind: 'land', name: 'Yatırımlık Arsa (500 m²)', price: 1400000, monthlyIncome: 0, happinessBoost: 5 },
+  { id: 'asset_house', kind: 'house', name: '3+1 Daire (Kira Kurtarır)', price: 3200000, monthlyIncome: 0, happinessBoost: 15 },
+];
+
+export function enableLifeMode(
+  state: GameState,
+  fullName: string,
+  gender: LifeGender,
+  age: number
+): ActionResult {
+  const cleanName = fullName.trim() || 'Kurucu Şoför';
+  state.lifeModeEnabled = true;
+  if (state.drivers['player']) {
+    state.drivers['player'].name = cleanName;
+  }
+  state.life = {
+    fullName: cleanName,
+    gender,
+    age: Math.max(18, Math.min(70, Math.round(age || 28))),
+    happiness: 72,
+    relationshipStatus: 'single',
+    partnerName: null,
+    relationshipLevel: 0,
+    highRelationshipMonths: 0,
+    familyScore: 65,
+    friendsScore: 60,
+    childrenCount: 0,
+    housing: 'rent',
+    monthlyRent: 16000,
+    monthlyFood: 9500,
+    monthlyClothing: 3500,
+    monthlyBills: 4200,
+    assets: [],
+  };
+  return { ok: true };
+}
+
+export function meetPartner(state: GameState): ActionResult {
+  if (!state.lifeModeEnabled || !state.life) return { ok: false, error: 'life_mode_disabled' };
+  if (state.life.relationshipStatus !== 'single') return { ok: false, error: 'already_in_relationship' };
+  if (state.money < 2500) return { ok: false, error: 'insufficient_funds' };
+  state.money -= 2500;
+  state.life.relationshipStatus = 'dating';
+  state.life.partnerName = pickFullPersonName(state);
+  state.life.relationshipLevel = 55;
+  state.life.highRelationshipMonths = 0;
+  state.life.happiness = Math.min(100, state.life.happiness + 10);
+  return { ok: true };
+}
+
+export function spendQualityTime(
+  state: GameState,
+  target: 'partner' | 'family' | 'friends'
+): ActionResult {
+  if (!state.lifeModeEnabled || !state.life) return { ok: false, error: 'life_mode_disabled' };
+  const cost = target === 'partner' ? 4000 : target === 'family' ? 3000 : 2500;
+  if (state.money < cost) return { ok: false, error: 'insufficient_funds' };
+  state.money -= cost;
+  if (target === 'partner' && state.life.relationshipStatus !== 'single') {
+    state.life.relationshipLevel = Math.min(100, state.life.relationshipLevel + 12);
+    state.life.happiness = Math.min(100, state.life.happiness + 7);
+  } else if (target === 'family') {
+    state.life.familyScore = Math.min(100, state.life.familyScore + 12);
+    state.life.happiness = Math.min(100, state.life.happiness + 6);
+  } else if (target === 'friends') {
+    state.life.friendsScore = Math.min(100, state.life.friendsScore + 12);
+    state.life.happiness = Math.min(100, state.life.happiness + 6);
+  }
+  return { ok: true };
+}
+
+export function marryPartner(state: GameState): ActionResult {
+  if (!state.lifeModeEnabled || !state.life) return { ok: false, error: 'life_mode_disabled' };
+  if (state.life.relationshipStatus !== 'dating') return { ok: false, error: 'not_dating' };
+  if (state.life.highRelationshipMonths < 12 || state.life.relationshipLevel < 75) {
+    return { ok: false, error: 'relationship_not_ready' };
+  }
+  const weddingCost = 120000;
+  if (state.money < weddingCost) return { ok: false, error: 'insufficient_funds' };
+  state.money -= weddingCost;
+  state.life.relationshipStatus = 'married';
+  state.life.familyScore = Math.min(100, state.life.familyScore + 20);
+  state.life.happiness = Math.min(100, state.life.happiness + 18);
+  pushNotification(state, 'info', 'Mutlu Evlilik!', `${state.life.partnerName} ile evlendin!`);
+  return { ok: true };
+}
+
+export function buyLifeAsset(state: GameState, catalogId: string): ActionResult {
+  if (!state.lifeModeEnabled || !state.life) return { ok: false, error: 'life_mode_disabled' };
+  const def = LIFE_ASSET_CATALOG.find((a) => a.id === catalogId);
+  if (!def) return { ok: false, error: 'asset_not_found' };
+  if (state.money < def.price) return { ok: false, error: 'insufficient_funds' };
+  state.money -= def.price;
+  const asset: LifeAsset = {
+    id: nextId(state, 'ast'),
+    kind: def.kind,
+    name: def.name,
+    purchasePrice: def.price,
+    currentValue: def.price,
+    monthlyIncome: def.monthlyIncome,
+  };
+  state.life.assets.push(asset);
+  if (def.kind === 'house') {
+    state.life.housing = 'owned';
+    state.life.monthlyRent = 0;
+  }
+  state.life.happiness = Math.min(100, state.life.happiness + def.happinessBoost);
+  return { ok: true, createdId: asset.id };
+}
+
+export function sellLifeAsset(state: GameState, assetId: string): ActionResult {
+  if (!state.lifeModeEnabled || !state.life) return { ok: false, error: 'life_mode_disabled' };
+  const idx = state.life.assets.findIndex((a) => a.id === assetId);
+  if (idx < 0) return { ok: false, error: 'asset_not_found' };
+  const [asset] = state.life.assets.splice(idx, 1);
+  state.money += asset.currentValue;
+  if (asset.kind === 'house' && !state.life.assets.some((a) => a.kind === 'house')) {
+    state.life.housing = 'rent';
+    state.life.monthlyRent = 16000;
+  }
   return { ok: true };
 }

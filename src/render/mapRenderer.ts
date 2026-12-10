@@ -1389,11 +1389,15 @@ export class TurkeyMapRenderer {
     const playerDriver = state.drivers['player'];
     const playerIdleCityId = playerDriver && !playerDriver.activeTripId ? playerDriver.cityId : null;
 
-    // Şehirlerde işi bitmiş / boşta bekleyen işçi şoför sayıları
+    // Şehirlerde işi bitmiş / boşta bekleyen veya haftalık tatilde olan işçi şoför sayıları
     const idleWorkersByCity: Record<string, number> = {};
+    const leaveWorkersByCity: Record<string, number> = {};
     for (const d of Object.values(state.drivers)) {
       if (!d.isPlayer && !d.activeTripId) {
         idleWorkersByCity[d.cityId] = (idleWorkersByCity[d.cityId] ?? 0) + 1;
+        if ((d.leaveHoursRemaining ?? 0) > 0) {
+          leaveWorkersByCity[d.cityId] = (leaveWorkersByCity[d.cityId] ?? 0) + 1;
+        }
       }
     }
 
@@ -1449,7 +1453,9 @@ export class TurkeyMapRenderer {
       const branch = state.branches[city.id];
       const isSelected = this.selectedCityId === city.id;
       const isPlayerHere = playerIdleCityId === city.id;
+      const isPlayerOnLeave = Boolean(playerDriver && (playerDriver.leaveHoursRemaining ?? 0) > 0);
       const idleWorkers = idleWorkersByCity[city.id] ?? 0;
+      const leaveWorkers = leaveWorkersByCity[city.id] ?? 0;
       const isMajor = city.economyWeight >= 4;
 
       if (!this.editorMode && this.zoom < 0.55 && !EXTREME_FAR_CITY_IDS.has(city.id) && !isSelected) {
@@ -1529,14 +1535,14 @@ export class TurkeyMapRenderer {
         ctx.restore();
       }
 
-            // M5.5: İşi biten Ana Şoför ikonu
+            // M5.5: İşi biten veya haftalık tatildeki Ana Şoför ikonu
       if (isPlayerHere) {
         ctx.save();
         const px = sp.x - 14;
         const py = sp.y - 2;
         ctx.beginPath();
         ctx.arc(px, py, 8.5, 0, Math.PI * 2);
-        ctx.fillStyle = '#f59e0b';
+        ctx.fillStyle = isPlayerOnLeave ? '#06b6d4' : '#f59e0b';
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1.6;
@@ -1545,18 +1551,20 @@ export class TurkeyMapRenderer {
         ctx.font = '700 10px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('👤', px, py + 0.5);
+        ctx.fillText(isPlayerOnLeave ? '🏖️' : '👤', px, py + 0.5);
         ctx.restore();
       }
 
-      // M5.5: İşi biten diğer işçilerin/şoförlerin ikonu
+      // M5.5: İşi biten veya haftalık tatildeki diğer işçilerin/şoförlerin ikonu
       if (idleWorkers > 0) {
         ctx.save();
         const wx = sp.x + 15;
         const wy = sp.y - 2;
-        const badgeText = idleWorkers > 1 ? `👷${idleWorkers}` : '👷';
-        const bw = idleWorkers > 1 ? 26 : 18;
-        ctx.fillStyle = '#0284c7';
+        const allOnLeave = leaveWorkers === idleWorkers;
+        const iconPrefix = allOnLeave ? '🏖️' : leaveWorkers > 0 ? '🏖️👷' : '👷';
+        const badgeText = idleWorkers > 1 ? `${iconPrefix}${idleWorkers}` : iconPrefix;
+        const bw = idleWorkers > 1 || leaveWorkers > 0 ? 28 : 18;
+        ctx.fillStyle = allOnLeave ? '#0891b2' : '#0284c7';
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1.4;
         ctx.beginPath();

@@ -12,6 +12,7 @@ import {
 import { TRAILER_MODEL_MAP } from '../data/fleet';
 import { nextRandom, pickOne, randomInt } from './rng';
 import { findRoute } from './routing';
+import { estimateMaxDeliveryHours } from './actions';
 import type {
   ContractOffer,
   DriverCandidate,
@@ -137,6 +138,7 @@ export function generateSpotJob(state: GameState, forcedOriginCityId?: string): 
     tractorOnlyReward,
     freelancerReward,
     expiresAtHour: state.calendar.totalHours + ECONOMY.jobExpiryHours,
+    maxDeliveryHours: estimateMaxDeliveryHours(route.totalDistanceKm, trailerType, isBorderCargo),
     isBorderCargo: isBorderCargo || undefined,
   };
 

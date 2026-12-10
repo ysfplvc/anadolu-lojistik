@@ -10,6 +10,7 @@ import {
   dispatchDeadhead,
   dispatchTenderTrip,
   dispatchTractorOnlyJob,
+  getCalendarWeekKey,
   repairTrailer,
   repairTruck,
   syncDriverWeeklyReset,
@@ -348,6 +349,9 @@ function updateRivalsMonthly(state: GameState): void {
 function enforceDriverWeeklyRest(state: GameState, drv: GameState['drivers'][string]): void {
   syncDriverWeeklyReset(state, drv);
   if (state.gameMode !== 'realistic' || drv.activeTripId || (drv.leaveHoursRemaining ?? 0) > 0) return;
+  const curWeek = getCalendarWeekKey(state.calendar);
+  if (drv.weeklyRestTakenWeekKey === curWeek) return;
+
   const weeklyUsed = drv.weeklyDriveHours ?? 0;
   const biweeklyUsed = (drv.prevWeekDriveHours ?? 0) + weeklyUsed;
   const needsRest =
@@ -355,8 +359,18 @@ function enforceDriverWeeklyRest(state: GameState, drv: GameState['drivers'][str
     weeklyUsed >= ECONOMY.tachographWeeklyMaxHours - 0.5 ||
     biweeklyUsed >= ECONOMY.tachographBiweeklyMaxHours - 0.5;
   if (needsRest) {
-    drv.leaveHoursRemaining = ECONOMY.weeklyRestHours;
+    const extraOt = drv.overtimeRestHours ?? 0;
+    drv.leaveHoursRemaining = ECONOMY.weeklyRestHours + extraOt;
+    drv.weeklyRestTakenWeekKey = curWeek;
     drv.consecutiveDriveDays = 0;
+    drv.overtimeRestHours = 0;
+    drv.idleHoursInCity = 0;
+    pushNotification(
+      state,
+      'info',
+      'Haftalık Tatil Başladı',
+      `${drv.name} ${Math.round(drv.leaveHoursRemaining)} saatlik haftalık dinlenme tatiline çıktı.`
+    );
   }
 }
 
@@ -528,6 +542,7 @@ export function runBranchManagers(state: GameState): void {
         if (reqCert && !driver.certifications.includes(reqCert)) continue;
         const estJobHours = j.distanceKm / 72;
         if (!canDriverTakeTripHours(state, driver, estJobHours).ok) continue;
+        if (j.maxDeliveryHours && estJobHours + 6 > j.maxDeliveryHours) continue;
         checkedCities.add(j.originCityId);
         const r = findRoute(truck.cityId, j.originCityId);
         if (r && r.totalDistanceKm < nearestDist) {
@@ -725,6 +740,44 @@ function processMonthlyCostsAndSnapshot(state: GameState, closedYear: number, cl
     pushNotification(state, 'info', 'Kredi Tamamlandı', 'Bir banka kredin kapandı (+3 kredi notu).');
   }
 
+  // Hayat Modu: aylık kira, beslenme, giyim, faturalar, varlık geliri ve ilişki gelişimi
+  if (state.lifeModeEnabled && state.life) {
+    const life = state.life;
+    const rent = life.housing === 'rent' ? life.monthlyRent : 0;
+    const livingTotal = rent + life.monthlyFood + life.monthlyClothing + life.monthlyBills;
+    state.money -= livingTotal;
+    state.currentMonthExpenses += livingTotal;
+    state.stats.expenseTrainingAndFees = (state.stats.expenseTrainingAndFees ?? 0) + livingTotal;
+
+    let passiveIncome = 0;
+    for (const ast of life.assets) {
+      if (ast.monthlyIncome) passiveIncome += ast.monthlyIncome;
+      if (ast.kind === 'stock') {
+        const delta = 0.96 + nextRandom(state) * 0.095; // -%4 ile +%5.5 aylık hisse hareketi
+        ast.currentValue = Math.max(50000, Math.round(ast.currentValue * delta));
+      } else if (ast.kind === 'house' || ast.kind === 'land') {
+        ast.currentValue = Math.round(ast.currentValue * 1.008);
+      } else {
+        ast.currentValue = Math.max(150000, Math.round(ast.currentValue * 0.992));
+      }
+    }
+    if (passiveIncome > 0) {
+      state.money += passiveIncome;
+      state.currentMonthRevenue += passiveIncome;
+    }
+
+    if (life.relationshipStatus === 'dating') {
+      if (life.relationshipLevel >= 75) {
+        life.highRelationshipMonths += 1;
+      } else {
+        life.highRelationshipMonths = Math.max(0, life.highRelationshipMonths - 1);
+      }
+    }
+    if (closedMonth === 1) {
+      life.age += 1;
+    }
+  }
+
   const rev = Math.round(state.currentMonthRevenue);
   const exp = Math.round(state.currentMonthExpenses);
   state.history.push({
@@ -800,38 +853,40 @@ function advanceTrips(state: GameState, deltaHours: number): void {
           driver.restHoursRemaining -= restUsed;
           activeDriveHours -= restUsed;
           if (driver.restHoursRemaining <= 0.001) {
+            const endedType = driver.restType;
             driver.restHoursRemaining = 0;
-            if (driver.restType === 'short_break') {
+            if (endedType === 'short_break') {
               driver.continuousDriveHours = 0;
             } else {
               driver.driveHoursSinceRest = 0;
               driver.continuousDriveHours = 0;
             }
             driver.restType = undefined;
+            pushNotification(
+              state,
+              'info',
+              endedType === 'short_break' ? 'Kısa Mola Bitti' : 'Günlük Dinlenme Bitti',
+              `${driver.name} molasını tamamladı ve sürüşe devam ediyor.`
+            );
           }
         }
 
-        if (state.gameMode === 'realistic' && (driver.leaveHoursRemaining ?? 0) > 0) {
-          activeDriveHours = 0;
-        }
         if (activeDriveHours > 0) {
           const contUsed = driver.continuousDriveHours ?? 0;
           const canCont = Math.max(0, ECONOMY.tachographContinuousMaxHours - contUsed);
           const canDaily = Math.max(0, ECONOMY.tachographMaxDriveHours - driver.driveHoursSinceRest);
-          let canDrive = Math.min(canCont, canDaily);
+          const canDrive = Math.min(canCont, canDaily);
+
+          // 6. gün başlayan iş 7. güne veya sınıra sarkarsa sefer kesilmez; fazla mesai telafisi işlenir
           if (state.gameMode === 'realistic') {
             const weeklyUsed = driver.weeklyDriveHours ?? 0;
             const biweeklyUsed = (driver.prevWeekDriveHours ?? 0) + weeklyUsed;
-            const canWeekly = Math.max(0, ECONOMY.tachographWeeklyMaxHours - weeklyUsed);
-            const canBiweekly = Math.max(0, ECONOMY.tachographBiweeklyMaxHours - biweeklyUsed);
-            canDrive = Math.min(canDrive, canWeekly, canBiweekly);
+            if (weeklyUsed >= ECONOMY.tachographWeeklyMaxHours || biweeklyUsed >= ECONOMY.tachographBiweeklyMaxHours) {
+              driver.overtimeRestHours = Math.min(12, (driver.overtimeRestHours ?? 0) + activeDriveHours * 0.5);
+            }
           }
 
-          if (canDrive <= 0.001 && state.gameMode === 'realistic') {
-            driver.leaveHoursRemaining = ECONOMY.weeklyRestHours;
-            driver.consecutiveDriveDays = 0;
-            activeDriveHours = 0;
-          } else if (activeDriveHours >= canDrive) {
+          if (activeDriveHours >= canDrive) {
             activeDriveHours = canDrive;
             driver.driveHoursSinceRest += canDrive;
             driver.continuousDriveHours = contUsed + canDrive;
@@ -839,9 +894,21 @@ function advanceTrips(state: GameState, deltaHours: number): void {
               driver.driveHoursSinceRest = ECONOMY.tachographMaxDriveHours;
               driver.restHoursRemaining = ECONOMY.tachographRestHours;
               driver.restType = 'daily_rest';
+              pushNotification(
+                state,
+                'info',
+                'Günlük Dinlenme Başladı',
+                `${driver.name} 9 saatlik günlük sürüşünü doldurdu; 9 saat dinlenmeye geçti.`
+              );
             } else {
               driver.restHoursRemaining = ECONOMY.tachographShortBreakHours;
               driver.restType = 'short_break';
+              pushNotification(
+                state,
+                'info',
+                '45 Dk Kısa Mola',
+                `${driver.name} 4,5 saat kesintisiz sürüş sonrası 45 dakikalık molaya geçti.`
+              );
             }
           } else {
             driver.driveHoursSinceRest += activeDriveHours;
@@ -954,7 +1021,20 @@ function advanceTrips(state: GameState, deltaHours: number): void {
         homeBranch?.managerId && homeBranch.managerBonusType === 'freight_boost'
           ? 1 + (homeBranch.managerBonusPct ?? 0) / 100
           : 1;
-      const finalReward = Math.round(trip.reward * freightBoost);
+      const rawReward = Math.round(trip.reward * freightBoost);
+      let delayPenalty = 0;
+      if (trip.deadlineTotalHours && state.calendar.totalHours > trip.deadlineTotalHours) {
+        const delayHours = Math.ceil(state.calendar.totalHours - trip.deadlineTotalHours);
+        const penaltyRate = Math.min(0.65, delayHours * 0.01); // Saatlik %1 gecikme cezası
+        delayPenalty = Math.round(rawReward * penaltyRate);
+        pushNotification(
+          state,
+          'warning',
+          'Teslimat Gecikme Cezası',
+          `${trip.cargoName} teslimatı ${delayHours} saat gecikti (%${delayHours} ceza: -${delayPenalty.toLocaleString('tr-TR')} ₺).`
+        );
+      }
+      const finalReward = Math.max(0, rawReward - delayPenalty);
 
       state.money += finalReward;
       state.stats.totalRevenue += finalReward;
@@ -1018,6 +1098,28 @@ function advanceTrips(state: GameState, deltaHours: number): void {
     }
 
     delete state.activeTrips[id];
+
+    if (driver) {
+      driver.idleHoursInCity = 0;
+      const destName = CITY_MAP[trip.destCityId]?.name ?? trip.destCityId;
+      if (trip.kind !== 'driver_transfer') {
+        pushNotification(
+          state,
+          'info',
+          'Sefer Tamamlandı',
+          `${driver.name}, ${destName} teslimatını tamamladı.`
+        );
+      }
+      enforceDriverWeeklyRest(state, driver);
+      if ((driver.leaveHoursRemaining ?? 0) <= 0 && driver.restHoursRemaining <= 0) {
+        pushNotification(
+          state,
+          'info',
+          'Sürücü Müsait',
+          `${driver.name} (${destName}) yeni bir teslimat için hazır.`
+        );
+      }
+    }
   }
 
   if (completedIds.length > 0) {
@@ -1042,10 +1144,43 @@ export function stepSimulation(state: GameState, deltaHours: number): void {
   if (deltaHours <= 0) return;
 
   for (const drv of Object.values(state.drivers)) {
+    syncDriverWeeklyReset(state, drv);
+    const curWeek = getCalendarWeekKey(state.calendar);
     if ((drv.leaveHoursRemaining ?? 0) > 0) {
       drv.leaveHoursRemaining = Math.max(0, (drv.leaveHoursRemaining ?? 0) - deltaHours);
+      if (drv.leaveHoursRemaining === 0) {
+        pushNotification(
+          state,
+          'info',
+          'Haftalık Tatil Bitti',
+          `${drv.name} haftalık tatilini tamamladı ve yeni teslimatlar için müsait.`
+        );
+      }
+    } else if (!drv.activeTripId && drv.restHoursRemaining <= 0) {
+      drv.idleHoursInCity = (drv.idleHoursInCity ?? 0) + deltaHours;
+      if (state.gameMode === 'realistic' && drv.idleHoursInCity >= 24) {
+        const hadLimitOrDays =
+          (drv.consecutiveDriveDays ?? 0) > 0 ||
+          (drv.weeklyDriveHours ?? 0) > 0 ||
+          (drv.prevWeekDriveHours ?? 0) > 0;
+        drv.weeklyRestTakenWeekKey = curWeek;
+        drv.consecutiveDriveDays = 0;
+        drv.weeklyDriveHours = 0;
+        drv.prevWeekDriveHours = 0;
+        drv.overtimeRestHours = 0;
+        drv.idleHoursInCity = 0;
+        if (hadLimitOrDays) {
+          pushNotification(
+            state,
+            'info',
+            '24s Bekleme = Haftalık İzin',
+            `${drv.name} şehirde 24 saat beklediği için haftalık iznini tamamlamış sayıldı ve yeniden müsait.`
+          );
+        }
+      }
+    } else {
+      drv.idleHoursInCity = 0;
     }
-    syncDriverWeeklyReset(state, drv);
   }
 
   const prevDay = state.calendar.day;

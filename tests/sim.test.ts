@@ -8,6 +8,7 @@ import {
   buildBranchWorkshop,
   buyTrailer,
   buyTruck,
+  buyLifeAsset,
   canDriverTakeTripHours,
   computeRepairCost,
   dispatchCargoJob,
@@ -15,13 +16,18 @@ import {
   dispatchDeadhead,
   dispatchTenderTrip,
   dispatchTractorOnlyJob,
+  enableLifeMode,
   enterTender,
   fireBranchManager,
   foundCompany,
+  getDriverStatusInfo,
   hireBranchManager,
   hireBranchMechanic,
   hireDriver,
+  marryPartner,
+  meetPartner,
   openBranch,
+  takeManualWeeklyLeave,
   transferDriver,
   getBranchCapacity,
   payOverdueLoanInstallment,
@@ -571,5 +577,43 @@ describe('M3–M5 Simülasyon, Takograf, Belge, Geçit ve Kontrat Testleri', () 
     expect(sellTrailer(state, sTrl.createdId!).ok).toBe(true);
     expect(state.money).toBeGreaterThan(mBefore);
     expect(findRoute('duzce', 'bolu', undefined, { preference: 'balanced' })).not.toBeNull();
+  });
+
+  it('v2.1: 24s bekleme=otomatik izin, manuel tatil senkronu, gecikme cezası, logo ve Hayat Modu çalışır', () => {
+    const state = createInitialState(303, 'realistic');
+    state.money = 20000000;
+    foundCompany(state, 'Kartal Lojistik', 'ankara', '🦅');
+    expect(state.companyLogo).toBe('🦅');
+
+    const p = state.drivers['player'];
+    p.weeklyDriveHours = 56;
+    p.consecutiveDriveDays = 6;
+    expect(canDriverTakeTripHours(state, p, 2).ok).toBe(false);
+    expect(getDriverStatusInfo(state, p).canTakeJob).toBe(false);
+
+    // 24 saat şehirde bekleme otomatik haftalık izin sayılır ve sürücüyü yeniden müsait yapar
+    stepSimulation(state, 25);
+    expect(p.weeklyDriveHours).toBe(0);
+    expect(getDriverStatusInfo(state, p).canTakeJob).toBe(true);
+
+    // Manuel 24s tatil modu
+    expect(takeManualWeeklyLeave(state, 'player').ok).toBe(true);
+    expect(getDriverStatusInfo(state, p).code).toBe('on_leave');
+    expect(canDriverTakeTripHours(state, p, 2).error).toBe('driver_on_leave');
+    stepSimulation(state, 24);
+    expect(getDriverStatusInfo(state, p).code).toBe('available');
+
+    // Hayat Modu: profil, ilişki, 1 yıl sonra evlilik ve ev alınca kiranın sıfırlanması
+    enableLifeMode(state, 'Mehmet Kaya', 'male', 30);
+    expect(state.life?.housing).toBe('rent');
+    expect(state.life?.monthlyRent).toBeGreaterThan(0);
+    expect(meetPartner(state).ok).toBe(true);
+    state.life!.relationshipLevel = 85;
+    state.life!.highRelationshipMonths = 12;
+    expect(marryPartner(state).ok).toBe(true);
+    expect(state.life?.relationshipStatus).toBe('married');
+    expect(buyLifeAsset(state, 'asset_house').ok).toBe(true);
+    expect(state.life?.housing).toBe('owned');
+    expect(state.life?.monthlyRent).toBe(0);
   });
 });
