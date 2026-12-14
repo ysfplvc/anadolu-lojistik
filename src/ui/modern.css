@@ -41,6 +41,125 @@
   --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.48);
 }
 
+/* Tasarım 1: Gece Otoyolu (Derin Gece Mavisi & Otoyol Amberi) */
+[data-theme="night_highway"] {
+  --bg-app: #090f1d;
+  --bg-panel: #0d1629;
+  --bg-hud: rgba(13, 22, 41, 0.95);
+  --bg-card: #16233d;
+  --bg-card-hover: #1c2c4d;
+  --text-main: #f1f5f9;
+  --text-muted: #94a3b8;
+  --border-color: #243658;
+  --accent: #f59e0b;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+  --accent-text: #090f1d;
+  --success: #34d399;
+  --success-bg: rgba(16, 185, 129, 0.16);
+  --warning: #fbbf24;
+  --warning-bg: rgba(245, 158, 11, 0.18);
+  --danger: #fb7185;
+  --danger-bg: rgba(244, 63, 94, 0.2);
+  --shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.55);
+}
+
+/* Tasarım 2: Anadolu Zümrüt & Bakır */
+[data-theme="emerald_copper"] {
+  --bg-app: #f3f5f4;
+  --bg-panel: #f7f9f8;
+  --bg-hud: linear-gradient(135deg, #0b3d2e, #125642);
+  --bg-card: #ffffff;
+  --bg-card-hover: #edf3f0;
+  --text-main: #0f241d;
+  --text-muted: #526860;
+  --border-color: #d5e2dc;
+  --accent: #d97706;
+  --accent-soft: rgba(11, 61, 46, 0.10);
+  --accent-text: #ffffff;
+  --success: #047857;
+  --success-bg: rgba(4, 120, 87, 0.12);
+  --warning: #b45309;
+  --warning-bg: #fef3c7;
+  --danger: #be123c;
+  --danger-bg: #ffe4e6;
+  --shadow-lg: 0 12px 28px rgba(11, 61, 46, 0.14);
+}
+
+[data-theme="emerald_copper"] .hud-bar {
+  background: linear-gradient(135deg, #0b3d2e, #125642);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+[data-theme="emerald_copper"] .hud-title { color: #ffffff; }
+[data-theme="emerald_copper"] .hud-date { color: rgba(209, 250, 229, 0.88); }
+[data-theme="emerald_copper"] .hud-bar .hud-chip {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fde68a;
+}
+[data-theme="emerald_copper"] .hud-bar .speed-pill {
+  background: rgba(0, 0, 0, 0.22);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #d1fae5;
+}
+[data-theme="emerald_copper"] .hud-bar .speed-pill.active {
+  background: #f59e0b;
+  color: #090f1d;
+  border-color: #f59e0b;
+}
+
+/* Tasarım 3: Kızıl Kargo & Slate Pro */
+[data-theme="crimson_slate"] {
+  --bg-app: #f4f5f7;
+  --bg-panel: #f8f9fa;
+  --bg-hud: #18181b;
+  --bg-card: #ffffff;
+  --bg-card-hover: #f4f4f5;
+  --text-main: #18181b;
+  --text-muted: #52525b;
+  --border-color: #e4e4e7;
+  --accent: #e11d48;
+  --accent-soft: rgba(225, 29, 72, 0.10);
+  --accent-text: #ffffff;
+  --success: #059669;
+  --success-bg: rgba(5, 150, 105, 0.12);
+  --warning: #d97706;
+  --warning-bg: #fef3c7;
+  --danger: #be123c;
+  --danger-bg: #ffe4e6;
+  --shadow-lg: 0 12px 30px rgba(24, 24, 27, 0.14);
+}
+
+[data-theme="crimson_slate"] .hud-bar {
+  background: #18181b;
+  border-color: #27272a;
+  border-bottom: 2.5px solid #e11d48;
+  color: #fafafa;
+}
+[data-theme="crimson_slate"] .hud-title { color: #fafafa; }
+[data-theme="crimson_slate"] .hud-date { color: #a1a1aa; }
+[data-theme="crimson_slate"] .hud-bar .hud-chip {
+  background: #27272a;
+  border-color: #3f3f46;
+  color: #ffffff;
+}
+[data-theme="crimson_slate"] .hud-bar .speed-pill {
+  background: #27272a;
+  border-color: #3f3f46;
+  color: #d4d4d8;
+}
+[data-theme="crimson_slate"] .hud-bar .speed-pill.active {
+  background: #e11d48;
+  color: #ffffff;
+  border-color: #e11d48;
+}
+
+.stat-box .value,
+.hud-chip,
+.hud-date {
+  font-variant-numeric: tabular-nums;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;

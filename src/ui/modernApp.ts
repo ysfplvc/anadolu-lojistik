@@ -130,7 +130,20 @@ type JobSortKey = 'reward' | 'distance' | 'rate';
 type SortDir = 'desc' | 'asc';
 
 export function mountModernApp(root: HTMLElement): void {
-  let theme: MapTheme = (localStorage.getItem('al_theme') as MapTheme) ?? 'dark';
+  type AppTheme = 'night_highway' | 'emerald_copper' | 'crimson_slate' | 'dark' | 'light';
+  const APP_THEMES: ReadonlyArray<{ id: AppTheme; label: string; icon: string; metaColor: string; mapTheme: MapTheme }> = [
+    { id: 'night_highway', label: 'Gece Otoyolu', icon: '🌙', metaColor: '#090f1d', mapTheme: 'dark' },
+    { id: 'emerald_copper', label: 'Zümrüt & Bakır', icon: '🌿', metaColor: '#0b3d2e', mapTheme: 'light' },
+    { id: 'crimson_slate', label: 'Kızıl Kargo', icon: '🔴', metaColor: '#18181b', mapTheme: 'light' },
+    { id: 'light', label: 'Klasik Açık', icon: '☀️', metaColor: '#e2e8f0', mapTheme: 'light' },
+    { id: 'dark', label: 'Klasik Koyu', icon: '🌑', metaColor: '#0f172a', mapTheme: 'dark' },
+  ];
+  function getThemeDef(id: string) {
+    return APP_THEMES.find((t) => t.id === id) ?? APP_THEMES[0];
+  }
+
+  const savedTheme = localStorage.getItem('al_theme') ?? 'night_highway';
+  let theme: AppTheme = getThemeDef(savedTheme).id;
   document.documentElement.dataset.theme = theme;
 
   let state: GameState = createInitialState(2026);
@@ -411,16 +424,25 @@ export function mountModernApp(root: HTMLElement): void {
     toastTimer = window.setTimeout(() => toastEl.classList.remove('show'), durationMs);
   }
 
-  function toggleTheme(): void {
-    theme = theme === 'dark' ? 'light' : 'dark';
+  function applyTheme(next: AppTheme, announce = true): void {
+    theme = next;
+    const def = getThemeDef(theme);
     document.documentElement.dataset.theme = theme;
     localStorage.setItem('al_theme', theme);
-    mapRenderer.setTheme(theme);
+    mapRenderer.setTheme(def.mapTheme);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) metaTheme.setAttribute('content', theme === 'dark' ? '#0f172a' : '#e2e8f0');
+    if (metaTheme) metaTheme.setAttribute('content', def.metaColor);
     sound.playClick();
     renderHud();
     if (activeNav !== 'map') renderSheet();
+    if (announce) showToast(`${def.icon} Tema: ${def.label}`);
+  }
+
+  function toggleTheme(): void {
+    const cycle: AppTheme[] = ['night_highway', 'emerald_copper', 'crimson_slate'];
+    const idx = cycle.indexOf(theme);
+    const next = cycle[(idx + 1) % cycle.length];
+    applyTheme(next, true);
   }
 
   function closeContextCard(): void {
@@ -615,7 +637,7 @@ export function mountModernApp(root: HTMLElement): void {
     if (msg) showToast(msg);
     if (editorOpen) renderEditorDock();
   });
-  mapRenderer.setTheme(theme);
+  mapRenderer.setTheme(getThemeDef(theme).mapTheme);
   mapRenderer.setSelectedCity(selectedCityId);
 
   function toggleMapEditor(open: boolean): void {
@@ -950,7 +972,7 @@ export function mountModernApp(root: HTMLElement): void {
     hudMoneyWrap.innerHTML = `<button class="hud-chip ${moneyClass}" data-hud-jump="company:overview">💰 ${Math.round(state.money).toLocaleString('tr-TR')} ₺</button>`;
     hudChips.innerHTML = `
       <button class="hud-chip ${alertClass}" data-hud-jump="menu:alerts" title="Uyarılar ve Bildirimler">🔔 ${alerts.length}${notifCount > 0 ? ` • ${notifCount}` : ''}</button>
-      <button class="hud-theme-btn" data-hud-theme="1" title="Aydınlık / Karanlık Mod">${theme === 'dark' ? '☀️' : '🌙'}</button>
+      <button class="hud-theme-btn" data-hud-theme="1" title="Tasarım Temasını Değiştir (Gece Otoyolu / Zümrüt / Kızıl)">${getThemeDef(theme).icon}</button>
     `;
 
     const baseSpeeds: SpeedMultiplier[] = [0, 1, 2, 4];
@@ -2320,12 +2342,19 @@ export function mountModernApp(root: HTMLElement): void {
     }
 
     if (menuSubTab === 'settings') {
+      const themeBtns = APP_THEMES.map(
+        (td) =>
+          `<button class="btn ${theme === td.id ? 'primary' : ''}" style="min-height:36px;padding:6px 10px;font-size:12px;" data-set-theme="${td.id}">${td.icon} ${td.label}</button>`
+      ).join('');
       return `
         ${subNav}
         <div class="card">
-          <strong class="card-title">⚙️ Ayarlar</strong>
+          <strong class="card-title">🎨 Tasarım Teması (Test)</strong>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            ${themeBtns}
+          </div>
+          <strong class="card-title" style="margin-top:6px;">⚙️ Genel Ayarlar</strong>
           <div style="display:flex;flex-direction:column;gap:8px;">
-            <button id="modern-theme-btn" class="btn" style="width:100%;justify-content:space-between;"><span>Tema</span><strong>${theme === 'dark' ? '☀️ Açık Temaya Geç' : '🌙 Koyu Temaya Geç'}</strong></button>
             <button id="modern-sound-btn" class="btn" style="width:100%;justify-content:space-between;"><span>Ses Efektleri</span><strong>${sound.isEnabled() ? '🔊 Açık' : '🔇 Kapalı'}</strong></button>
             <label class="row" style="padding:8px 10px;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-card);cursor:pointer;">
               <span>Kritik uyarıda oyunu duraklat</span>
@@ -3139,6 +3168,10 @@ export function mountModernApp(root: HTMLElement): void {
           }
         }
       );
+      return;
+    }
+    if (el.dataset.setTheme) {
+      applyTheme(el.dataset.setTheme as AppTheme, true);
       return;
     }
     if (el.id === 'modern-theme-btn') {
