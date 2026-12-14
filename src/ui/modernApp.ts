@@ -213,6 +213,7 @@ export function mountModernApp(root: HTMLElement): void {
         <div class="hud-bar">
           <div class="hud-row">
             <div class="hud-identity">
+              <span class="hud-live-dot"></span>
               <span id="hud-company" class="hud-title">Serbest Şoför</span>
             </div>
             <span id="hud-date" class="hud-date"></span>
@@ -264,23 +265,23 @@ export function mountModernApp(root: HTMLElement): void {
 
       <nav id="bottom-nav" class="bottom-nav">
         <button class="nav-item" data-nav="ben">
-          <span class="nav-icon">👤</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
           <span>Ben</span>
         </button>
         <button class="nav-item" data-nav="jobs">
-          <span class="nav-icon">📦</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></span>
           <span>İşler</span>
         </button>
         <button class="nav-item" data-nav="fleet" id="nav-fleet-btn">
-          <span class="nav-icon">🚛</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="3" width="15" height="13" rx="1"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg></span>
           <span>Filo</span>
         </button>
         <button class="nav-item" data-nav="company">
-          <span class="nav-icon">🏢</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="9" y1="6" x2="9" y2="6.01"/><line x1="15" y1="6" x2="15" y2="6.01"/><line x1="9" y1="10" x2="9" y2="10.01"/><line x1="15" y1="10" x2="15" y2="10.01"/><line x1="9" y1="14" x2="9" y2="14.01"/><line x1="15" y1="14" x2="15" y2="14.01"/><path d="M9 22v-4h6v4"/></svg></span>
           <span>Şirket</span>
         </button>
         <button class="nav-item" data-nav="menu" id="nav-menu-btn">
-          <span class="nav-icon">☰</span>
+          <span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg></span>
           <span>Menü</span>
         </button>
       </nav>
@@ -969,7 +970,7 @@ export function mountModernApp(root: HTMLElement): void {
     const alertClass = critAlerts.length > 0 ? 'danger' : warnCount > 0 ? 'warning' : '';
     const notifCount = state.notifications.length;
 
-    hudMoneyWrap.innerHTML = `<button class="hud-chip ${moneyClass}" data-hud-jump="company:overview">💰 ${Math.round(state.money).toLocaleString('tr-TR')} ₺</button>`;
+    hudMoneyWrap.innerHTML = `<button class="hud-chip ${moneyClass}" data-hud-jump="company:overview">${Math.round(state.money).toLocaleString('tr-TR')} ₺</button>`;
     hudChips.innerHTML = `
       <button class="hud-chip ${alertClass}" data-hud-jump="menu:alerts" title="Uyarılar ve Bildirimler">🔔 ${alerts.length}${notifCount > 0 ? ` • ${notifCount}` : ''}</button>
       <button class="hud-theme-btn" data-hud-theme="1" title="Tasarım Temasını Değiştir (Gece Otoyolu / Zümrüt / Kızıl)">${getThemeDef(theme).icon}</button>
@@ -1350,21 +1351,29 @@ export function mountModernApp(root: HTMLElement): void {
               const jobWarnings = getJobAcceptWarnings(state, refDriverId, j.distanceKm, estGameHours, maxDeliveryH);
               const warningsHtml =
                 jobWarnings.length > 0
-                  ? `<div style="font-size:11px;color:var(--warning);background:var(--warning-bg);padding:5px 8px;border-radius:8px;margin-top:2px;">${jobWarnings.join('<br/>')}</div>`
+                  ? `<div class="v2-warn-banner">${jobWarnings.join('<br/>')}</div>`
                   : '';
 
               return `
                 <div class="card">
-                  <div class="row">
-                    <strong class="card-title">${cityName} → ${destName}</strong>
-                    <strong style="color:var(--accent); font-size:14px;">${shownReward.toLocaleString('tr-TR')} ₺</strong>
+                  <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
+                    <div style="min-width:0;">
+                      <div class="card-title">${cityName} → ${destName}</div>
+                      <div class="muted" style="font-size:12px;margin-top:2px;">
+                        ${j.cargoName} • ${weightTons} ton • ${j.isBorderCargo ? 'Sınır • ' : ''}${trlName}${reqCert ? ` (${DRIVER_CERT_MAP[reqCert].shortLabel})` : ''}
+                      </div>
+                    </div>
+                    <div style="text-align:right;flex-shrink:0;">
+                      <div style="font-weight:800;font-size:15.5px;color:var(--accent);font-variant-numeric:tabular-nums;">${shownReward.toLocaleString('tr-TR')} ₺</div>
+                      <div class="muted" style="font-size:11px;font-variant-numeric:tabular-nums;">${ratePerKm} ₺/km</div>
+                    </div>
                   </div>
-                  <div class="row">
-                    <span class="muted"><strong>${j.cargoName}</strong> • ${weightTons} ton</span>
-                    <span class="badge">${j.isBorderCargo ? '🛂 Sınır • ' : ''}${trlName}${reqCert ? ` (${DRIVER_CERT_MAP[reqCert].shortLabel})` : ''}</span>
+                  <div class="v2-job-metrics">
+                    <div><span class="lbl">Mesafe</span><strong>${j.distanceKm} km</strong></div>
+                    <div><span class="lbl">Süre / Maks</span><strong>~${estGameHours} / ${maxDeliveryH} saat</strong></div>
+                    <div><span class="lbl">Yakıt (Tam)</span><strong style="color:var(--danger);">~${estFuelFullFleet.toLocaleString('tr-TR')} ₺</strong></div>
                   </div>
-                  <div class="muted" style="font-size:12px;">
-                    Mesafe: <strong>${j.distanceKm} km</strong> • Süre: <strong>~${estGameHours} saat</strong> • Maks. Teslim: <strong>~${maxDeliveryH} saat</strong> • Oran: <strong>${ratePerKm} ₺/km</strong><br/>
+                  <div class="muted" style="font-size:11px;margin-top:-2px;">
                     Yakıt Masrafı: Çekici ile <strong>~${estFuelTractorOnly.toLocaleString('tr-TR')} ₺</strong> • Tam Filo ile <strong>~${estFuelFullFleet.toLocaleString('tr-TR')} ₺</strong>
                   </div>
                   ${warningsHtml}
@@ -1409,20 +1418,30 @@ export function mountModernApp(root: HTMLElement): void {
           (state.stats.totalDeadheadKm ?? 0) +
           (state.drivers['player']?.totalDistanceKm ?? 0)
       );
+      const truckList = Object.values(state.trucks);
+      const avgCond =
+        truckList.length > 0
+          ? Math.round(truckList.reduce((acc, trk) => acc + trk.condition, 0) / truckList.length)
+          : 100;
       const summaryCard = `
-        <div class="card" style="padding:10px;">
+        <div class="card">
           <div class="row">
-            <strong class="card-title">🛣️ Toplam Yapılan Yol</strong>
-            <strong style="color:var(--accent);">${totalRoadKm.toLocaleString('tr-TR')} km</strong>
+            <strong class="card-title">Filo Özeti</strong>
+            <strong style="color:var(--accent);font-size:13px;font-variant-numeric:tabular-nums;">${totalRoadKm.toLocaleString('tr-TR')} km</strong>
+          </div>
+          <div class="v2-job-metrics" style="border-bottom:none;padding-bottom:0;text-align:center;">
+            <div><span class="lbl">Aktif Sefer</span><strong style="font-size:14px;">${activeTrips.length}</strong></div>
+            <div><span class="lbl">Çekici</span><strong style="font-size:14px;">${truckList.length}</strong></div>
+            <div><span class="lbl">Kondisyon</span><strong style="font-size:14px;color:var(--success);">%${avgCond}</strong></div>
           </div>
           ${
             playerRecent3.length > 0
-              ? `<div style="margin-top:6px;border-top:1px solid var(--border-color);padding-top:5px;">
-                   <div class="muted" style="font-size:11px;margin-bottom:3px;">Son 3 Seferim</div>
+              ? `<div style="border-top:1px solid var(--divider);padding-top:8px;display:flex;flex-direction:column;gap:4px;">
+                   <div class="v2-fin-section" style="margin-top:0;">Son 3 Seferim</div>
                    ${playerRecent3
                      .map(
                        (rt) =>
-                         `<div class="row" style="font-size:12px;"><span>${CITY_MAP[rt.originCityId]?.name ?? rt.originCityId} → ${CITY_MAP[rt.destCityId]?.name ?? rt.destCityId} (${rt.distanceKm} km)</span><strong style="color:var(--success);">+${rt.revenue.toLocaleString('tr-TR')} ₺</strong></div>`
+                         `<div class="v2-fin-row" style="font-size:12px;"><span class="muted">${CITY_MAP[rt.originCityId]?.name ?? rt.originCityId} → ${CITY_MAP[rt.destCityId]?.name ?? rt.destCityId} (${rt.distanceKm} km)</span><strong style="color:var(--success);">+${rt.revenue.toLocaleString('tr-TR')} ₺</strong></div>`
                      )
                      .join('')}
                  </div>`
@@ -1474,7 +1493,7 @@ export function mountModernApp(root: HTMLElement): void {
           `;
         })
         .join('');
-      return `${subNav}${cards}`;
+      return `${subNav}${summaryCard}${cards}`;
     }
 
     if (!state.companyName) {
@@ -2153,31 +2172,31 @@ export function mountModernApp(root: HTMLElement): void {
         </div>
       </div>
       <div class="card">
-        <strong class="card-title">🧾 Ayrıntılı Gelir / Gider Dökümü (Toplam)</strong>
-        <div class="muted" style="font-size:12px;margin-top:4px;"><strong>Gelirler</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>📦 Spot Yükler (Tam Filo)</span><strong>${revSpot.toLocaleString('tr-TR')} ₺</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>🚛 Çekici Kiralama</span><strong>${revTractor.toLocaleString('tr-TR')} ₺</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>📑 Kontratlar</span><strong>${revContract.toLocaleString('tr-TR')} ₺</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>🏛️ Büyük İhaleler</span><strong>${revTender.toLocaleString('tr-TR')} ₺</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>👤 Serbest Şoför</span><strong>${revFreelance.toLocaleString('tr-TR')} ₺</strong></div>
-        ${revLife > 0 ? `<div class="row" style="font-size:12.5px;"><span>🏡 Kişisel Varlık Kira/Temettü</span><strong>${revLife.toLocaleString('tr-TR')} ₺</strong></div>` : ''}
-        <div class="row" style="font-size:13px;border-top:1px solid var(--border-color);padding-top:4px;margin-top:4px;"><strong>Toplam Gelir</strong><strong style="color:var(--success);">${totRev.toLocaleString('tr-TR')} ₺</strong></div>
+        <strong class="card-title">Ayrıntılı Gelir / Gider Özeti</strong>
+        <div class="v2-fin-section">Gelirler</div>
+        <div class="v2-fin-row"><span class="muted">Spot Yükler (Tam Filo)</span><strong style="color:var(--success);">+${revSpot.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-row"><span class="muted">Çekici Kiralama</span><strong style="color:var(--success);">+${revTractor.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-row"><span class="muted">Kontratlar</span><strong style="color:var(--success);">+${revContract.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-row"><span class="muted">Büyük İhaleler</span><strong style="color:var(--success);">+${revTender.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-row"><span class="muted">Serbest Şoför</span><strong style="color:var(--success);">+${revFreelance.toLocaleString('tr-TR')} ₺</strong></div>
+        ${revLife > 0 ? `<div class="v2-fin-row"><span class="muted">Kişisel Varlık Kira/Temettü</span><strong style="color:var(--success);">+${revLife.toLocaleString('tr-TR')} ₺</strong></div>` : ''}
+        <div class="v2-divider-row"><strong>Toplam Gelir</strong><strong style="color:var(--success);">+${totRev.toLocaleString('tr-TR')} ₺</strong></div>
 
-        <div class="muted" style="font-size:12px;margin-top:8px;"><strong>Giderler</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>⛽ Yakıt / Mazot</span><strong>-${expFuel.toLocaleString('tr-TR')} ₺</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>🛣️ Otoyol HGS Ücretleri</span><strong>-${expToll.toLocaleString('tr-TR')} ₺</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>👷 Şoför Maaş & Prim</span><strong>-${expDrvSal.toLocaleString('tr-TR')} ₺</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>👔 Şube Müdürü Maaşları</span><strong>-${expMgrSal.toLocaleString('tr-TR')} ₺</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>🔧 Km Bakım & Lastik</span><strong>-${expMaint.toLocaleString('tr-TR')} ₺</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>🏢 Garaj Kirası & Sabit Gider</span><strong>-${expRent.toLocaleString('tr-TR')} ₺</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>🎓 Eğitim, İşe Alım & Ceza</span><strong>-${expFees.toLocaleString('tr-TR')} ₺</strong></div>
-        ${expLiving > 0 ? `<div class="row" style="font-size:12.5px;"><span>🏠 Kişisel Yaşam & Kira Gideri</span><strong>-${expLiving.toLocaleString('tr-TR')} ₺</strong></div>` : ''}
-        <div class="row" style="font-size:12.5px;"><span>🚨 Kaza & Arıza (${st.incidentAccidentCount ?? 0} kaza, ${st.incidentBreakdownCount ?? 0} arıza)</span><strong>-${expIncidents.toLocaleString('tr-TR')} ₺</strong></div>
-        <div class="row" style="font-size:12.5px;"><span>🏦 Kredi Faizi</span><strong>-${expLoanInt.toLocaleString('tr-TR')} ₺</strong></div>
-        ${insSaved > 0 ? `<div class="row" style="font-size:12px;color:var(--success);"><span>🛡️ Sigortanın Karşıladığı Hasar</span><strong>+${insSaved.toLocaleString('tr-TR')} ₺</strong></div>` : ''}
-        <div class="row" style="font-size:13px;border-top:1px solid var(--border-color);padding-top:4px;margin-top:4px;"><strong>Toplam Gider</strong><strong style="color:var(--danger);">-${totExp.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-section" style="margin-top:6px;">Giderler</div>
+        <div class="v2-fin-row"><span class="muted">Yakıt / Mazot</span><strong style="color:var(--danger);">-${expFuel.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-row"><span class="muted">Otoyol HGS Ücretleri</span><strong style="color:var(--danger);">-${expToll.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-row"><span class="muted">Şoför Maaş &amp; Prim</span><strong style="color:var(--danger);">-${expDrvSal.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-row"><span class="muted">Şube Müdürü Maaşları</span><strong style="color:var(--danger);">-${expMgrSal.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-row"><span class="muted">Km Bakım &amp; Lastik</span><strong style="color:var(--danger);">-${expMaint.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-row"><span class="muted">Garaj Kirası &amp; Sabit Gider</span><strong style="color:var(--danger);">-${expRent.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-row"><span class="muted">Eğitim, İşe Alım &amp; Ceza</span><strong style="color:var(--danger);">-${expFees.toLocaleString('tr-TR')} ₺</strong></div>
+        ${expLiving > 0 ? `<div class="v2-fin-row"><span class="muted">Kişisel Yaşam &amp; Kira</span><strong style="color:var(--danger);">-${expLiving.toLocaleString('tr-TR')} ₺</strong></div>` : ''}
+        <div class="v2-fin-row"><span class="muted">Kaza &amp; Arıza (${st.incidentAccidentCount ?? 0} kaza, ${st.incidentBreakdownCount ?? 0} arıza)</span><strong style="color:var(--danger);">-${expIncidents.toLocaleString('tr-TR')} ₺</strong></div>
+        <div class="v2-fin-row"><span class="muted">Kredi Faizi</span><strong style="color:var(--danger);">-${expLoanInt.toLocaleString('tr-TR')} ₺</strong></div>
+        ${insSaved > 0 ? `<div class="v2-fin-row" style="color:var(--success);"><span>Sigortanın Karşıladığı Hasar</span><strong>+${insSaved.toLocaleString('tr-TR')} ₺</strong></div>` : ''}
+        <div class="v2-divider-row"><strong>Toplam Gider</strong><strong style="color:var(--danger);">-${totExp.toLocaleString('tr-TR')} ₺</strong></div>
 
-        <div class="row" style="font-size:14px;border-top:1px solid var(--border-color);padding-top:6px;margin-top:6px;">
+        <div class="v2-divider-row" style="font-size:14.5px;padding-top:10px;">
           <strong>Net Kâr / Zarar</strong>
           <strong style="color:${netTotal >= 0 ? 'var(--success)' : 'var(--danger)'};">${netTotal >= 0 ? '+' : ''}${netTotal.toLocaleString('tr-TR')} ₺</strong>
         </div>
@@ -2342,27 +2361,43 @@ export function mountModernApp(root: HTMLElement): void {
     }
 
     if (menuSubTab === 'settings') {
-      const themeBtns = APP_THEMES.map(
-        (td) =>
-          `<button class="btn ${theme === td.id ? 'primary' : ''}" style="min-height:36px;padding:6px 10px;font-size:12px;" data-set-theme="${td.id}">${td.icon} ${td.label}</button>`
-      ).join('');
+      const themeSwatches: Record<AppTheme, [string, string, string]> = {
+        night_highway: ['#090f1d', '#16233d', '#f59e0b'],
+        emerald_copper: ['#0b3d2e', '#ffffff', '#d97706'],
+        crimson_slate: ['#18181b', '#ffffff', '#e11d48'],
+        light: ['#e2e8f0', '#ffffff', '#d97706'],
+        dark: ['#081426', '#1e293b', '#f59e0b'],
+      };
+      const themeBtns = APP_THEMES.map((td) => {
+        const sw = themeSwatches[td.id];
+        return `
+          <button class="v2-theme-card ${theme === td.id ? 'active' : ''}" data-set-theme="${td.id}">
+            <div class="v2-swatches">
+              <span class="v2-swatch" style="background:${sw[0]};"></span>
+              <span class="v2-swatch" style="background:${sw[1]};"></span>
+              <span class="v2-swatch" style="background:${sw[2]};"></span>
+            </div>
+            <span>${td.label}</span>
+          </button>
+        `;
+      }).join('');
       return `
         ${subNav}
         <div class="card">
-          <strong class="card-title">🎨 Tasarım Teması (Test)</strong>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+          <strong class="card-title">Tasarım Teması</strong>
+          <div class="v2-theme-grid">
             ${themeBtns}
           </div>
-          <strong class="card-title" style="margin-top:6px;">⚙️ Genel Ayarlar</strong>
+          <strong class="card-title" style="margin-top:4px;">Genel Ayarlar</strong>
           <div style="display:flex;flex-direction:column;gap:8px;">
-            <button id="modern-sound-btn" class="btn" style="width:100%;justify-content:space-between;"><span>Ses Efektleri</span><strong>${sound.isEnabled() ? '🔊 Açık' : '🔇 Kapalı'}</strong></button>
-            <label class="row" style="padding:8px 10px;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-card);cursor:pointer;">
+            <button id="modern-sound-btn" class="btn" style="width:100%;justify-content:space-between;"><span>Ses Efektleri</span><strong>${sound.isEnabled() ? 'Açık' : 'Kapalı'}</strong></button>
+            <label class="row" style="padding:9px 11px;border:1px solid var(--border-color);border-radius:11px;background:var(--bg-soft);cursor:pointer;font-size:13px;">
               <span>Kritik uyarıda oyunu duraklat</span>
               <input type="checkbox" id="auto-pause-toggle" ${state.autoPauseOnCritical ? 'checked' : ''} />
             </label>
           </div>
-          <button id="open-map-editor" class="btn primary">🛠️ Harita Editörünü Aç (Yol/Şehir Düzenle)</button>
-          <button id="pwa-install" class="btn primary" style="display:${deferredInstallPrompt ? 'inline-flex' : 'none'};">📲 Uygulamayı Cihaza Kur</button>
+          <button id="open-map-editor" class="btn primary">Harita Editörünü Aç (Yol/Şehir Düzenle)</button>
+          <button id="pwa-install" class="btn primary" style="display:${deferredInstallPrompt ? 'inline-flex' : 'none'};">Uygulamayı Cihaza Kur</button>
         </div>
       `;
     }
@@ -2389,12 +2424,21 @@ export function mountModernApp(root: HTMLElement): void {
     const isResting = pStatusInfo.code === 'resting' || pStatusInfo.code === 'on_leave' || pStatusInfo.code === 'needs_weekly_rest';
     const isLoading = pStatusInfo.code === 'loading';
     const isWorking = pStatusInfo.code === 'on_trip';
-    const statusLabel = state.gameMode === 'easy' && pStatusInfo.canTakeJob ? '✅ Müsait' : pStatusInfo.label;
+
+    const isOnLeave = pStatusInfo.code === 'on_leave' || pStatusInfo.code === 'needs_weekly_rest';
+    const cleanStatusText = (state.gameMode === 'easy' && pStatusInfo.canTakeJob ? 'Müsait' : pStatusInfo.label).replace(/^[^\p{L}\p{N}]+/u, '').trim();
+    const statusToneClass = isWorking || pStatusInfo.canTakeJob ? 'ok' : isResting || isOnLeave || isLoading ? 'warn' : '';
 
     const profileNav = `
-      <div class="filter-row" style="margin-bottom:6px;">
-        <button class="filter-btn ${profileSubTab === 'info' ? 'active' : ''}" data-profile-sub="info">👤 Sürücü Profili</button>
-        <button class="filter-btn ${profileSubTab === 'life' ? 'active' : ''}" data-profile-sub="life">❤️ Hayat</button>
+      <div class="v2-top-strip">
+        <div class="v2-seg">
+          <button class="v2-seg-btn ${profileSubTab === 'info' ? 'active' : ''}" data-profile-sub="info">Sürücü Profili</button>
+          <button class="v2-seg-btn ${profileSubTab === 'life' ? 'active' : ''}" data-profile-sub="life">Hayat</button>
+        </div>
+        <span class="v2-status-pill ${statusToneClass}">
+          <span class="v2-status-dot"></span>
+          <span>${cleanStatusText}</span>
+        </span>
       </div>
     `;
 
@@ -2405,8 +2449,8 @@ export function mountModernApp(root: HTMLElement): void {
           ${subNav}
           ${profileNav}
           <div class="card">
-            <strong class="card-title">❤️ Hayat Modunu Aktifleştir</strong>
-            <p class="muted">Sürücünün kişisel hayatını, kira/yaşam giderlerini, sevgili/evlilik ilişkilerini ve ev/araba/arsa/hisse yatırımlarını yönet.</p>
+            <strong class="card-title">Hayat Modunu Aktifleştir</strong>
+            <p class="muted">Sürücünün kişisel hayatını, kira/yaşam giderlerini, ilişki/evlilik sürecini ve ev/araba/arsa/hisse yatırımlarını yönet.</p>
             <label class="muted" style="font-size:11.5px;">Ad Soyad</label>
             <input id="life-fullname" class="select" type="text" value="${p.name === 'Kurucu Şoför' ? 'Ahmet Yılmaz' : p.name}" />
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
@@ -2415,7 +2459,6 @@ export function mountModernApp(root: HTMLElement): void {
                 <select id="life-gender" class="select">
                   <option value="male">Erkek</option>
                   <option value="female">Kadın</option>
-                  <option value="other">Belirtmek istemiyorum</option>
                 </select>
               </div>
               <div>
@@ -2423,161 +2466,183 @@ export function mountModernApp(root: HTMLElement): void {
                 <input id="life-age" class="select" type="number" min="18" max="70" value="28" />
               </div>
             </div>
-            <button class="btn primary" data-enable-life="1">❤️ Hayat Modunu Başlat</button>
+            <button class="btn primary" data-enable-life="1">Hayat Modunu Başlat</button>
           </div>
         `;
       }
 
-      const genderLabel = life.gender === 'male' ? 'Erkek' : life.gender === 'female' ? 'Kadın' : 'Diğer';
-      const relLabel =
-        life.relationshipStatus === 'married'
-          ? `💍 Evli (${life.partnerName})`
-          : life.relationshipStatus === 'dating'
-            ? `💑 Sevgili: ${life.partnerName} (%${life.relationshipLevel} • ${life.highRelationshipMonths}/12 ay)`
-            : '🙂 Bekâr';
-      const canMarry =
-        life.relationshipStatus === 'dating' && life.highRelationshipMonths >= 12 && life.relationshipLevel >= 75;
+      const genderLabel = life.gender === 'male' ? 'Erkek' : 'Kadın';
+      const housingShort = life.housing === 'owned' ? 'Ev Sahibi' : 'Kiracı';
+      const canMarry = life.relationshipStatus === 'dating' && life.relationshipLevel >= 90;
       const totalLiving = (life.housing === 'rent' ? life.monthlyRent : 0) + life.monthlyFood + life.monthlyClothing + life.monthlyBills;
+      const totalPassiveIncome = life.assets.reduce((acc, a) => acc + (a.monthlyIncome ?? 0), 0);
       const assetsHtml =
         life.assets.length === 0
           ? '<div class="muted" style="font-size:12px;">Henüz kişisel varlığın yok.</div>'
           : life.assets
-              .map(
-                (ast) => `
-                  <div class="row" style="font-size:12px;padding:5px 8px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-app);">
-                    <div><strong>${ast.name}</strong><br><span class="muted">Değer: ${ast.currentValue.toLocaleString('tr-TR')} ₺${ast.monthlyIncome ? ` • +${ast.monthlyIncome.toLocaleString('tr-TR')} ₺/ay` : ''}</span></div>
-                    <button class="btn" style="min-height:28px;padding:3px 9px;font-size:11px;" data-sell-life-asset="${ast.id}">Sat</button>
+              .map((ast) => {
+                const diffPct = ast.purchasePrice > 0 ? ((ast.currentValue - ast.purchasePrice) / ast.purchasePrice) * 100 : 0;
+                const diffColor = diffPct >= 0 ? 'var(--success)' : 'var(--danger)';
+                const diffStr = `${diffPct >= 0 ? '+' : ''}%${Math.abs(diffPct).toFixed(1)}`;
+                return `
+                  <div class="v2-soft" style="flex-direction:row;align-items:center;justify-content:space-between;padding:9px 11px;">
+                    <div style="min-width:0;">
+                      <strong style="font-size:12.5px;display:block;">${ast.name}</strong>
+                      <span class="muted" style="font-size:11.5px;font-variant-numeric:tabular-nums;">${ast.currentValue.toLocaleString('tr-TR')} ₺${ast.monthlyIncome ? ` • +${ast.monthlyIncome.toLocaleString('tr-TR')} ₺/ay` : ''}${ast.kind === 'car' ? ' • İlişki bonusu' : ''}</span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                      <span style="font-size:11.5px;font-weight:700;color:${diffColor};font-variant-numeric:tabular-nums;">${diffStr}</span>
+                      <button class="btn" style="min-height:28px;padding:3px 9px;font-size:11px;" data-sell-life-asset="${ast.id}">Sat</button>
+                    </div>
                   </div>
-                `
-              )
+                `;
+              })
               .join('');
+
+      const relBlock =
+        life.relationshipStatus === 'single'
+          ? `<div class="v2-divider-row"><span class="muted">İlişki Durumu</span><strong>Bekâr</strong></div>`
+          : `
+            <div style="padding-top:9px;border-top:1px solid var(--divider);display:flex;flex-direction:column;gap:6px;">
+              <div class="row" style="font-size:12px;">
+                <span class="muted">${life.relationshipStatus === 'married' ? 'Eş' : 'İlişki'}: ${life.partnerName}</span>
+                <strong style="color:var(--accent);font-variant-numeric:tabular-nums;">%${life.relationshipLevel}${canMarry ? ' • Evliliğe Hazır' : life.relationshipStatus === 'married' ? ' • Evli' : ''}</strong>
+              </div>
+              <div class="progress-track" style="height:6px;"><div class="progress-fill" style="width:${Math.min(100, life.relationshipLevel)}%;"></div></div>
+            </div>
+          `;
 
       return `
         ${subNav}
         ${profileNav}
         <div class="card">
           <div class="row">
-            <strong class="card-title">❤️ ${life.fullName} (${life.age} • ${genderLabel})</strong>
-            <span class="badge ok">😊 Mutluluk %${life.happiness}</span>
+            <div>
+              <div class="card-title" style="font-size:15.5px;">${life.fullName}</div>
+              <div class="muted" style="font-size:12px;">${life.age} yaş • ${genderLabel} • ${housingShort}</div>
+            </div>
+            <span class="v2-status-pill ok">Mutluluk %${life.happiness}</span>
           </div>
-          <div class="stat-grid">
-            <div class="stat-box"><div class="label">💑 İlişki / Eş</div><div class="value" style="font-size:12px;">${relLabel}</div></div>
-            <div class="stat-box"><div class="label">👨‍👩‍👧 Aile / 🤝 Arkadaş</div><div class="value" style="font-size:12.5px;">Aile %${life.familyScore} • Arkadaş %${life.friendsScore}</div></div>
-            <div class="stat-box"><div class="label">🏠 Konut</div><div class="value" style="font-size:12.5px;">${life.housing === 'owned' ? 'Ev Sahibi (Kira 0 ₺)' : `Kiracı (${life.monthlyRent.toLocaleString('tr-TR')} ₺/ay)`}</div></div>
-            <div class="stat-box"><div class="label">🧾 Aylık Yaşam</div><div class="value" style="font-size:12.5px;color:var(--danger);">-${totalLiving.toLocaleString('tr-TR')} ₺/ay</div></div>
+          ${relBlock}
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div class="v2-soft" style="gap:2px;padding:9px 11px;">
+              <span class="muted" style="font-size:11px;">Aile / Arkadaş</span>
+              <strong style="font-size:13px;font-variant-numeric:tabular-nums;">%${life.familyScore} • %${life.friendsScore}</strong>
+            </div>
+            <div class="v2-soft" style="gap:2px;padding:9px 11px;">
+              <span class="muted" style="font-size:11px;">Aylık Yaşam</span>
+              <strong style="font-size:13px;color:var(--danger);font-variant-numeric:tabular-nums;">-${totalLiving.toLocaleString('tr-TR')} ₺/ay</strong>
+            </div>
           </div>
           <div class="muted" style="font-size:11.5px;">
-            Beslenme: ${life.monthlyFood.toLocaleString('tr-TR')} ₺ • Giyim: ${life.monthlyClothing.toLocaleString('tr-TR')} ₺ • Faturalar: ${life.monthlyBills.toLocaleString('tr-TR')} ₺
+            ${life.housing === 'rent' ? `Kira: ${life.monthlyRent.toLocaleString('tr-TR')} ₺ • ` : ''}Beslenme: ${life.monthlyFood.toLocaleString('tr-TR')} ₺ • Giyim: ${life.monthlyClothing.toLocaleString('tr-TR')} ₺ • Fatura: ${life.monthlyBills.toLocaleString('tr-TR')} ₺
           </div>
+          ${canMarry ? `<button class="btn primary" style="width:100%;" data-marry-partner="1">Evlilik Teklifi Et (120.000 ₺)</button>` : ''}
+          ${life.relationshipStatus === 'single' ? `<button class="btn primary" style="width:100%;" data-meet-partner="1">Yeni Biriyle Tanış (2.500 ₺)</button>` : ''}
           <div class="filter-row">
-            ${life.relationshipStatus === 'single' ? `<button class="btn primary" data-meet-partner="1">💕 Sevgili Edin (2.5K ₺)</button>` : ''}
-            ${life.relationshipStatus !== 'single' ? `<button class="btn" data-spend-time="partner">💑 İlişkiye Vakit Ayır (4K ₺)</button>` : ''}
-            ${canMarry ? `<button class="btn primary" data-marry-partner="1">💍 Evlen (120K ₺)</button>` : ''}
-            <button class="btn" data-spend-time="family">👨‍👩‍👧 Aile (3K ₺)</button>
-            <button class="btn" data-spend-time="friends">🤝 Arkadaş (2.5K ₺)</button>
+            ${life.relationshipStatus !== 'single' ? `<button class="btn" style="flex:1;min-height:36px;font-size:12px;" data-spend-time="partner">İlişki (4K ₺)</button>` : ''}
+            <button class="btn" style="flex:1;min-height:36px;font-size:12px;" data-spend-time="family">Aile (3K ₺)</button>
+            <button class="btn" style="flex:1;min-height:36px;font-size:12px;" data-spend-time="friends">Arkadaş (2.5K ₺)</button>
           </div>
         </div>
         <div class="card">
-          <strong class="card-title">🏡 Varlıklarım & Yatırım</strong>
-          <div style="display:flex;flex-direction:column;gap:5px;">${assetsHtml}</div>
-          <strong class="muted" style="font-size:11.5px;margin-top:4px;">Satın Al</strong>
+          <div class="row">
+            <strong class="card-title">Varlıklarım &amp; Yatırım</strong>
+            ${totalPassiveIncome > 0 ? `<strong style="font-size:12.5px;color:var(--success);font-variant-numeric:tabular-nums;">+${totalPassiveIncome.toLocaleString('tr-TR')} ₺/ay</strong>` : ''}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;">${assetsHtml}</div>
+          <div class="v2-fin-section" style="margin-top:4px;">Yatırım Satın Al</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
             ${LIFE_ASSET_CATALOG.map(
               (a) =>
-                `<button class="btn" style="min-height:36px;padding:4px 8px;font-size:11.5px;" data-buy-life-asset="${a.id}" ${state.money < a.price ? 'disabled' : ''}>${a.name}<br>(${(a.price / 1000).toLocaleString('tr-TR')}K ₺)</button>`
+                `<button class="btn" style="min-height:38px;padding:6px 8px;font-size:11.5px;flex-direction:column;gap:1px;" data-buy-life-asset="${a.id}" ${state.money < a.price ? 'disabled' : ''}><span>${a.name}</span><span class="muted" style="font-size:10.5px;">${(a.price / 1000).toLocaleString('tr-TR')}K ₺</span></button>`
             ).join('')}
           </div>
         </div>
       `;
     }
 
-    const isOnLeave = pStatusInfo.code === 'on_leave' || pStatusInfo.code === 'needs_weekly_rest';
     const pActiveTrip = p.activeTripId ? state.activeTrips[p.activeTripId] : undefined;
     const pLiveSeg = pActiveTrip ? getTripSegmentState(state, pActiveTrip) : null;
     const pRemKm = pActiveTrip ? Math.max(0, Math.round(pActiveTrip.totalDistanceKm - pActiveTrip.traveledKm)) : 0;
     const pEtaHours = pActiveTrip ? Math.max(1, Math.ceil(pRemKm / Math.max(pActiveTrip.avgSpeedKmh, 20))) : 0;
     const pLiveSpeed = pActiveTrip && !isLoading && !isResting && !isOnLeave ? Math.round(pLiveSeg?.speedKmh ?? 0) : 0;
-
-    const creditLabel = state.creditScore >= 75 ? 'Güvenilir' : state.creditScore >= 50 ? 'Orta' : 'Riskli';
-    const tachoDetail =
-      state.gameMode === 'easy'
-        ? '<span style="color:var(--success);font-weight:700;">Kolay Mod (Sınırsız)</span>'
-        : `
-          <div style="font-size:11.5px;line-height:1.45;">
-            <div>Kesintisiz: <strong>${pCont.toFixed(1)} / 4.5 saat</strong></div>
-            <div>Günlük: <strong>${p.driveHoursSinceRest.toFixed(1)} / 9 saat</strong></div>
-            <div>Haftalık: <strong>${pWeekly.toFixed(1)} / ${ECONOMY.tachographWeeklyMaxHours} saat</strong></div>
-            <div>2 Haftalık: <strong>${pBiweekly.toFixed(1)} / ${ECONOMY.tachographBiweeklyMaxHours} saat</strong></div>
-            <div class="muted" style="font-size:10.5px;">Sürüş Günü: ${p.consecutiveDriveDays ?? 0}/${ECONOMY.maxConsecutiveDriveDays} • ${statusLabel}</div>
-          </div>
-        `;
+    const pProgressPct = pActiveTrip
+      ? Math.min(100, Math.max(0, Math.round((pActiveTrip.traveledKm / Math.max(1, pActiveTrip.totalDistanceKm)) * 100)))
+      : 0;
+    const pLevel = Math.max(1, Math.floor(p.completedJobs / 5) + 1);
 
     const activeTripBox = pActiveTrip
       ? `
-        <div style="padding:8px 10px;border-radius:10px;background:var(--bg-app);border:1px solid var(--border-color);font-size:12px;">
-          <div class="row">
-            <strong>🚛 ${CITY_MAP[pActiveTrip.originCityId]?.name ?? pActiveTrip.originCityId} → ${CITY_MAP[pActiveTrip.destCityId]?.name ?? pActiveTrip.destCityId}</strong>
-            <strong style="color:var(--accent);">${pLiveSpeed} km/s</strong>
+        <div class="v2-soft">
+          <div class="row" style="font-size:12.5px;font-weight:700;">
+            <span>${CITY_MAP[pActiveTrip.originCityId]?.name ?? pActiveTrip.originCityId} → ${CITY_MAP[pActiveTrip.destCityId]?.name ?? pActiveTrip.destCityId}</span>
+            <span style="color:var(--accent);font-variant-numeric:tabular-nums;">${pLiveSpeed} km/s</span>
           </div>
-          <div class="muted" style="font-size:11.5px;margin-top:2px;">
-            Kalan: <strong>${pRemKm} km</strong> • Tahmini Varış: <strong>~${pEtaHours} saat</strong> • ${pActiveTrip.cargoName}
+          <div class="progress-track" style="height:7px;"><div class="progress-fill" style="width:${pProgressPct}%;"></div></div>
+          <div class="row muted" style="font-size:11.5px;font-variant-numeric:tabular-nums;">
+            <span>Kalan: ${pRemKm} km • ${pActiveTrip.cargoName}</span>
+            <span>Tahmini: ~${pEtaHours} saat</span>
           </div>
         </div>
       `
       : '';
 
+    const tachoSection =
+      state.gameMode === 'easy'
+        ? `<div class="v2-divider-row"><span class="muted">Takograf &amp; Mevzuat</span><strong style="color:var(--success);">Kolay Mod (Sınırsız)</strong></div>`
+        : `
+          <div class="v2-tacho-grid">
+            <div class="v2-tacho-row"><span class="muted">Kesintisiz</span><strong>${pCont.toFixed(1)} / 4.5 saat</strong></div>
+            <div class="v2-tacho-row"><span class="muted">Günlük</span><strong>${p.driveHoursSinceRest.toFixed(1)} / 9 saat</strong></div>
+            <div class="v2-tacho-row"><span class="muted">Haftalık</span><strong style="color:var(--accent-secondary);">${pWeekly.toFixed(1)} / ${ECONOMY.tachographWeeklyMaxHours} saat</strong></div>
+            <div class="v2-tacho-row"><span class="muted">2 Haftalık</span><strong style="color:var(--accent-secondary);">${pBiweekly.toFixed(1)} / ${ECONOMY.tachographBiweeklyMaxHours} saat</strong></div>
+          </div>
+          <div class="v2-divider-row">
+            <span class="muted">Kesintisiz Sürüş Günü</span>
+            <strong style="color:${(p.consecutiveDriveDays ?? 0) >= ECONOMY.maxConsecutiveDriveDays ? 'var(--danger)' : 'var(--accent)'};">${p.consecutiveDriveDays ?? 0} / ${ECONOMY.maxConsecutiveDriveDays} gün</strong>
+          </div>
+        `;
+
     return `
       ${subNav}
       ${profileNav}
-      <div class="card" style="gap:10px;">
-        <div style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;">
-            <strong class="card-title">👤 ${p.name}</strong>
-            ${
-              pActiveTrip
-                ? `<button type="button" class="badge ok" style="cursor:pointer;white-space:nowrap;" data-focus-active-trip="${pActiveTrip.id}" title="Yoldaki konumu haritada göster">🚛 Yolda</button>`
-                : `<button type="button" class="badge" style="cursor:pointer;white-space:nowrap;" data-open-city-jobs="${p.cityId}" title="Bu şehirdeki iş ilanlarını aç">📍 ${pCity}</button>`
-            }
+      <div class="card">
+        <div class="row" style="align-items:flex-start;">
+          <div style="min-width:0;">
+            <div class="card-title" style="font-size:16px;">${p.name}</div>
+            <div class="muted" style="font-size:12px;">${state.companyName ? 'Kurucu Sürücü' : 'Serbest Sürücü'} • Seviye ${pLevel}</div>
           </div>
-          <span class="badge ${isWorking ? 'ok' : isResting || isOnLeave ? 'warn' : ''}" style="white-space:nowrap;align-self:flex-start;">${statusLabel}</span>
+          ${
+            pActiveTrip
+              ? `<button type="button" class="v2-loc-btn" data-focus-active-trip="${pActiveTrip.id}" title="Yoldaki konumu haritada göster">Yolda (Harita)</button>`
+              : `<button type="button" class="v2-loc-btn" data-open-city-jobs="${p.cityId}" title="Bu şehirdeki iş ilanlarını aç">📍 ${pCity}</button>`
+          }
         </div>
-
-        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding:6px 8px;border-radius:10px;background:var(--bg-app);border:1px solid var(--border-color);font-size:11px;">
-          <span class="muted">Şoför Durumu:</span>
-          <span class="badge ${isWorking ? 'ok' : ''}" style="opacity:${isWorking ? 1 : 0.45};">● Çalışıyor</span>
-          <span class="badge ${isResting ? 'warn' : ''}" style="opacity:${isResting ? 1 : 0.45};">💤 Dinleniyor</span>
-          <span class="badge ${isLoading ? 'warn' : ''}" style="opacity:${isLoading ? 1 : 0.45};">📦 Yükleme Yapılıyor</span>
-          <span class="badge ${isOnLeave ? 'warn' : ''}" style="opacity:${isOnLeave ? 1 : 0.45};">🏖️ Tatilde</span>
-        </div>
-
         ${activeTripBox}
+        ${tachoSection}
+      </div>
 
-        <div class="stat-grid">
-          <div class="stat-box">
-            <div class="label">💰 Nakit</div>
-            <div class="value" style="color:var(--warning);">${Math.round(state.money).toLocaleString('tr-TR')} ₺</div>
-          </div>
-          <div class="stat-box">
-            <div class="label">⭐ İtibar / Kredi Notu</div>
-            <div class="value">⭐ ${state.reputation} / 💳 ${state.creditScore}</div>
-            <div class="progress-track" style="height:4px;margin-top:4px;"><div class="progress-fill" style="width:${Math.min(100, state.creditScore)}%;background:var(--success);"></div></div>
-            <div class="muted" style="font-size:10px;margin-top:2px;">${creditLabel}</div>
-          </div>
-          <div class="stat-box">
-            <div class="label">🛞 Seferler (Sen / Toplam)</div>
-            <div class="value">${p.completedJobs} / ${state.stats.completedJobs} Sefer</div>
-          </div>
-          <div class="stat-box">
-            <div class="label">⏱️ Takograf &amp; Sürüş</div>
-            ${tachoDetail}
-          </div>
+      <div class="v2-kpi-3">
+        <div class="v2-kpi-card">
+          <div class="v2-kpi-label">İtibar</div>
+          <div class="v2-kpi-val" style="color:var(--accent);">${state.reputation}</div>
+        </div>
+        <div class="v2-kpi-card">
+          <div class="v2-kpi-label">Kredi Notu</div>
+          <div class="v2-kpi-val" style="color:var(--success);">${state.creditScore} / 100</div>
+        </div>
+        <div class="v2-kpi-card">
+          <div class="v2-kpi-label">Seferler</div>
+          <div class="v2-kpi-val">${p.completedJobs} / ${state.stats.completedJobs}</div>
         </div>
       </div>
+
       <div class="card">
-        <strong class="card-title">🚌 Şehirlerarası Otobüs Transferi</strong>
+        <strong class="card-title">Şehirlerarası Otobüs Transferi</strong>
         <select id="profile-bus-city" class="select">${cityOpts}</select>
         <div class="row">
-          <span class="muted">${busRoute ? `${busRoute.totalDistanceKm} km • ~${busHours} saat • ${busCost.toLocaleString('tr-TR')} ₺` : 'Rota yok'}</span>
+          <span class="muted" style="font-variant-numeric:tabular-nums;">${busRoute ? `${busRoute.totalDistanceKm} km • ~${busHours} saat • ${busCost.toLocaleString('tr-TR')} ₺` : 'Rota yok'}</span>
           <button class="btn primary" data-transfer-driver="player" data-dest="${busDestCityId}" ${canTakeBus ? '' : 'disabled'}>Bilet Al</button>
         </div>
       </div>
